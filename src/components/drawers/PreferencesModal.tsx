@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { formatBytes } from "../../lib/format";
+import { openExternal, SHELF_PRICING_URL, SHELF_SITE } from "../../lib/license";
 import type { Entitlement } from "../../lib/types";
 import { formatLatitude, formatLongitude } from "../../studio/geo";
 import { TILE_ATTRIBUTION, TILE_BUDGET, cacheRegion, clearAllRegions, clearRegion, planRegion } from "../../studio/mapLibrary";
@@ -17,7 +18,7 @@ const GROUPS = [
   { id: "licence", label: "Licence" },
 ] as const;
 
-type PrefGroup = (typeof GROUPS)[number]["id"];
+export type PrefGroup = (typeof GROUPS)[number]["id"];
 
 export function PreferencesModal({
   onClose,
@@ -41,6 +42,7 @@ export function PreferencesModal({
   entitlement,
   onActivate,
   onDeactivate,
+  initialGroup = "library",
 }: {
   onClose: () => void;
   maxZoom: MapZoom;
@@ -63,8 +65,9 @@ export function PreferencesModal({
   entitlement?: Entitlement;
   onActivate?: (key: string) => Promise<void>;
   onDeactivate?: () => Promise<void>;
+  initialGroup?: PrefGroup;
 }) {
-  const [group, setGroup] = useState<PrefGroup>("library");
+  const [group, setGroup] = useState<PrefGroup>(initialGroup);
   const library = useMapLibrary();
   const plan = bounds ? planRegion(bounds, maxZoom) : null;
   const zoomLabel = ZOOM_STEPS.find((step) => step.zoom === maxZoom)?.label ?? "Detail";
@@ -415,6 +418,7 @@ function LicencePanel({
   }
 
   const licensed = entitlement.mode === "licensed";
+  const expired = entitlement.mode === "expired";
 
   async function activate() {
     const trimmed = key.trim();
@@ -447,11 +451,13 @@ function LicencePanel({
   return (
     <div className="space-y-3">
       <PrefCard
-        title={licensed ? "Licensed" : entitlement.mode === "trial" ? "Free trial" : "Trial ended"}
+        title={licensed ? "Licensed" : expired ? "Trial ended" : "Free trial"}
         hint={
           licensed
             ? "Thanks for supporting Shelf. Your key is stored on this machine only."
-            : "Shelf is fully featured during the trial. When it ends you can still browse and export — importing needs a key."
+            : expired
+              ? "Browsing and exporting still work. Importing unlocks as soon as you add a key."
+              : "Shelf is fully featured during the trial — no account needed."
         }
       >
         {licensed ? (
@@ -470,15 +476,13 @@ function LicencePanel({
             ) : null}
           </div>
         ) : (
-          <div className="space-y-1 text-sm">
-            <p>
-              <span className="text-mute">Days left</span> · {entitlement.trial_days_left} of{" "}
-              {entitlement.trial_days_total}
-            </p>
-            <p>
-              <span className="text-mute">Imports left</span> · {entitlement.trial_imports_left} of{" "}
-              {entitlement.trial_imports_total}
-            </p>
+          <div className="space-y-3">
+            <TrialMeter label="Days left" value={entitlement.trial_days_left} total={entitlement.trial_days_total} />
+            <TrialMeter
+              label="Imports left"
+              value={entitlement.trial_imports_left}
+              total={entitlement.trial_imports_total}
+            />
           </div>
         )}
       </PrefCard>
@@ -495,32 +499,73 @@ function LicencePanel({
           </button>
         </PrefCard>
       ) : (
-        <PrefCard title="Enter a licence key" hint="Buy from the Shelf site, then paste the key Polar emailed you.">
-          <div className="flex gap-2">
-            <input
-              value={key}
-              onChange={(event) => setKey(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") void activate();
-              }}
-              placeholder="SHELF-XXXX-XXXX-XXXX"
-              spellCheck={false}
-              autoComplete="off"
-              className="min-w-0 flex-1 rounded-lg border border-line bg-studio px-3 py-2 text-sm outline-none focus:border-teal"
-            />
-            <button
-              type="button"
-              onClick={() => void activate()}
-              disabled={busy || !key.trim()}
-              className="rounded-full bg-teal px-4 py-2 text-sm font-medium text-teal-ink disabled:opacity-40"
-            >
-              {busy ? "Activating…" : "Activate"}
-            </button>
-          </div>
-        </PrefCard>
+        <>
+          <PrefCard title="Get a licence key" hint="Buy on the Shelf site — Polar emails your key straight away.">
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => void openExternal(SHELF_PRICING_URL)}
+                className="rounded-full bg-teal px-4 py-2 text-sm font-medium text-teal-ink"
+              >
+                Get licence key
+              </button>
+              <button
+                type="button"
+                onClick={() => void openExternal(SHELF_SITE)}
+                className="rounded-full border border-line px-4 py-2 text-sm text-foam hover:border-mute"
+              >
+                See plans
+              </button>
+            </div>
+          </PrefCard>
+
+          <PrefCard title="Enter a licence key" hint="Already bought? Paste the key Polar emailed you.">
+            <div className="flex gap-2">
+              <input
+                value={key}
+                onChange={(event) => setKey(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") void activate();
+                }}
+                placeholder="SHELF-XXXX-XXXX-XXXX"
+                spellCheck={false}
+                autoComplete="off"
+                className="min-w-0 flex-1 rounded-lg border border-line bg-studio px-3 py-2 text-sm outline-none focus:border-teal"
+              />
+              <button
+                type="button"
+                onClick={() => void activate()}
+                disabled={busy || !key.trim()}
+                className="rounded-full bg-teal px-4 py-2 text-sm font-medium text-teal-ink disabled:opacity-40"
+              >
+                {busy ? "Activating…" : "Activate"}
+              </button>
+            </div>
+          </PrefCard>
+        </>
       )}
 
       {error ? <p className="text-sm text-danger">{error}</p> : null}
+    </div>
+  );
+}
+
+function TrialMeter({ label, value, total }: { label: string; value: number; total: number }) {
+  const percent = total > 0 ? Math.max(0, Math.min(1, value / total)) : 0;
+  return (
+    <div>
+      <div className="flex items-center justify-between text-xs text-mute">
+        <span>{label}</span>
+        <span>
+          {value} of {total}
+        </span>
+      </div>
+      <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-line">
+        <div
+          className="h-full rounded-full bg-teal transition-[width] duration-300"
+          style={{ width: `${percent * 100}%` }}
+        />
+      </div>
     </div>
   );
 }

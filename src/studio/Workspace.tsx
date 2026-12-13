@@ -58,7 +58,7 @@ import { UpgradeModal } from "../components/drawers/UpgradeModal";
 import { HelpModal } from "../components/drawers/HelpModal";
 import { BatchExportModal } from "../components/drawers/BatchExportModal";
 import { PlugDriveModal } from "../components/drawers/PlugDriveModal";
-import { PreferencesModal } from "../components/drawers/PreferencesModal";
+import { PreferencesModal, type PrefGroup } from "../components/drawers/PreferencesModal";
 import { InspectorPanel } from "../components/panels/InspectorPanel";
 import { TopBar } from "../components/shell/TopBar";
 import { TelemetryBar } from "../components/shell/TelemetryBar";
@@ -67,12 +67,9 @@ import {
   entitlementLabel,
   INITIAL_ENTITLEMENT,
   isLocked,
-  openExternal,
   readEntitlement,
   refreshEntitlement,
   releaseDevice,
-  SHELF_PRICING_URL,
-  SHELF_SITE,
 } from "../lib/license";
 import { ComparePane } from "../components/workspace/ComparePane";
 import { Lightbox } from "../components/workspace/Lightbox";
@@ -160,6 +157,7 @@ export function Workspace() {
   const [entitlement, setEntitlement] = useState<Entitlement>(INITIAL_ENTITLEMENT);
   const locked = isLocked(entitlement);
   const [upgradeOpen, setUpgradeOpen] = useState(false);
+  const [prefGroup, setPrefGroup] = useState<PrefGroup>("library");
   const [items, setItems] = useState<StudioItem[]>(() => (desktop ? [] : createCatalog()));
   const [query, setQuery] = useState("");
   const [aiSearch, setAiSearch] = useState(storedAiSearch);
@@ -437,13 +435,9 @@ export function Workspace() {
     setTelemetry((current) => ({ ...current, scanLabel: errorMessage(error) }));
   }
 
-  /** The status badge in the bottom bar opens the site (or the upgrade sheet). */
+  /** The status badge in the bottom bar opens Preferences → Licence. */
   function openStatusLink() {
-    if (locked) {
-      setUpgradeOpen(true);
-      return;
-    }
-    void openExternal(entitlement.mode === "licensed" ? SHELF_SITE : SHELF_PRICING_URL);
+    openLicencePreferences();
   }
 
   useEffect(() => {
@@ -670,6 +664,13 @@ export function Workspace() {
 
   function openPreferences() {
     setSelectingCache(false);
+    setPrefGroup("library");
+    setModal("preferences");
+  }
+
+  function openLicencePreferences() {
+    setSelectingCache(false);
+    setPrefGroup("licence");
     setModal("preferences");
   }
 
@@ -2056,6 +2057,7 @@ export function Workspace() {
           entitlement={entitlement}
           onActivate={handleActivate}
           onDeactivate={handleDeactivate}
+          initialGroup={prefGroup}
         />
       ) : null}
       {confirmDelete ? (
