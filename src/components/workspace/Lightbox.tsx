@@ -201,7 +201,6 @@ export function Lightbox({
         event.preventDefault();
         setZoom((current) => Math.max(1, current - 0.25));
       }
-      if (event.key === "0" && !onRate) setZoom(1);
       if (event.key === "z" || event.key === "Z") {
         event.preventDefault();
         setZoom((current) => {

@@ -505,8 +505,11 @@ function matchesOne(item: StudioItem, filter: Filter): boolean {
       return filter.ids.includes(item.id);
     case "volume":
       return item.volumeId === filter.volumeId;
-    case "folder":
-      return (item.sourcePath ?? item.folder).replace(/\\/g, "/").startsWith(filter.path.replace(/\\/g, "/"));
+    case "folder": {
+      const path = (item.sourcePath ?? item.folder).replace(/\\/g, "/");
+      const target = filter.path.replace(/\\/g, "/").replace(/\/+$/, "");
+      return path === target || path.startsWith(`${target}/`);
+    }
     case "offline":
       return !item.originalOnline;
     case "cull":

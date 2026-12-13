@@ -67,9 +67,12 @@ import {
   entitlementLabel,
   INITIAL_ENTITLEMENT,
   isLocked,
+  openExternal,
   readEntitlement,
   refreshEntitlement,
   releaseDevice,
+  SHELF_PRICING_URL,
+  SHELF_SITE,
 } from "../lib/license";
 import { ComparePane } from "../components/workspace/ComparePane";
 import { Lightbox } from "../components/workspace/Lightbox";
@@ -432,6 +435,15 @@ export function Workspace() {
 
   function reportError(error: unknown) {
     setTelemetry((current) => ({ ...current, scanLabel: errorMessage(error) }));
+  }
+
+  /** The status badge in the bottom bar opens the site (or the upgrade sheet). */
+  function openStatusLink() {
+    if (locked) {
+      setUpgradeOpen(true);
+      return;
+    }
+    void openExternal(entitlement.mode === "licensed" ? SHELF_SITE : SHELF_PRICING_URL);
   }
 
   useEffect(() => {
@@ -1960,7 +1972,7 @@ export function Workspace() {
         onPreferences={openPreferences}
         paused={catalogPaused}
         statusLabel={entitlementLabel(entitlement)}
-        onStatusClick={locked ? () => setUpgradeOpen(true) : undefined}
+        onStatusClick={openStatusLink}
         onPause={() => {
           const next = !catalogPaused;
           setCatalogPaused(next);

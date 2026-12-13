@@ -15,15 +15,14 @@ mod vocab;
 mod vision;
 pub mod volumes;
 
-pub use catalog_control::{begin_job, canceled, paused, request_cancel, set_paused};
+pub use catalog_control::{begin_job, canceled, request_cancel, set_paused};
 pub use library_ops::{
     clone_virtual, download_originals, eject_volume, export_subclip, export_travel_library, fill_video_meta,
     library_health, preview_import, relink_folder, write_xmp, working_preview, DownloadReport, ImportPreview,
     LibraryHealth, RelinkReport, TravelReport, XmpReport,
 };
 pub use thumbs::{
-    attach_sidecars, extract_largest_jpeg, ffmpeg_available, generate_missing_thumbnails_with,
-    generate_previews, probe_video,
+    attach_sidecars, extract_largest_jpeg, ffmpeg_available, generate_previews,
 };
 pub use vision::{recognize_library, search_embeddings, similar_to, warm_vision};
 pub use cull::score_library as score_cull;

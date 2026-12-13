@@ -47,7 +47,8 @@ export function TelemetryBar({
               type="button"
               onClick={onStatusClick}
               disabled={!onStatusClick}
-              className="rounded-full border border-line/80 bg-raised/60 px-2.5 py-0.5 text-[10px] font-medium tracking-wide text-mute hover:border-mute hover:text-foam disabled:cursor-default disabled:hover:border-line/80 disabled:hover:text-mute"
+              title="Open the Shelf website"
+              className="rounded-full border border-line/80 bg-raised/60 px-2.5 py-0.5 text-[10px] font-medium tracking-wide text-mute hover:border-teal hover:text-teal disabled:cursor-default disabled:hover:border-line/80 disabled:hover:text-mute"
             >
               {statusLabel}
             </button>

@@ -26,7 +26,7 @@ pub const SAME_PERSON: f32 = 0.36;
 const STRIDES: [u32; 3] = [8, 16, 32];
 const RIGHT_EYE: (f32, f32) = (38.2946, 51.6963);
 const LEFT_EYE: (f32, f32) = (73.5318, 51.5014);
-pub use super::vocab::{CONCEPTS, query_embedding};
+pub use super::vocab::CONCEPTS;
 
 use super::vocab::{
     aliases_for_label, concept_index, concepts_for_class, extra_words_from_class_name, imagenet_name,
@@ -1338,6 +1338,7 @@ fn dedupe_tags(tags: Vec<Tag>) -> Vec<Tag> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::vocab::query_embedding;
     use super::*;
 
     #[test]
