@@ -194,6 +194,14 @@ impl Library {
         Ok(())
     }
 
+    /// Media ids that already have at least one detected face.
+    pub fn media_with_faces(&self) -> Result<std::collections::HashSet<i64>, DbError> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare("SELECT DISTINCT media_id FROM faces")?;
+        let rows = stmt.query_map([], |row| row.get::<_, i64>(0))?;
+        Ok(rows.collect::<Result<std::collections::HashSet<_>, _>>()?)
+    }
+
     pub fn backup_rules(&self) -> Result<Vec<BackupRuleRow>, DbError> {
         let conn = self.lock()?;
         let mut stmt = conn.prepare(

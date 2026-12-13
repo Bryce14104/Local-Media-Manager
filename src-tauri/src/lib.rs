@@ -143,6 +143,7 @@ pub fn run() {
             commands::set_settings,
             commands::backup_status,
             commands::clear_faces,
+            commands::scan_faces,
             commands::set_backup_destination,
             commands::save_backup_rule,
             commands::remove_backup_rule,

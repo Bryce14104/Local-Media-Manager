@@ -40,6 +40,7 @@ import {
   runBackup,
   setBackupDestination,
   clearFaces,
+  scanFaces,
   mergePeople,
   splitFace,
   removeFromLibrary,
@@ -360,6 +361,18 @@ export function Workspace() {
       await clearFaces();
       setItems((current) => current.map((item) => ({ ...item, faces: [] })));
       setToast("Detected faces cleared");
+    } catch (error) {
+      reportError(error);
+    }
+  }
+
+  async function scanForFaces() {
+    try {
+      setToast("Scanning for faces…");
+      const found = await scanFaces();
+      const snapshot = await fetchInsights().catch(() => null);
+      if (snapshot) setItems((current) => applyInsights(current, snapshot));
+      setToast(found > 0 ? `Found ${found} face${found === 1 ? "" : "s"}` : "No faces found");
     } catch (error) {
       reportError(error);
     }
@@ -2247,6 +2260,7 @@ export function Workspace() {
             void rebuildPreviews().then(() => setToast("Rebuilding previews")).catch(reportError);
           }}
           onClearFaces={() => void clearDetectedFaces()}
+          onScanFaces={() => void scanForFaces()}
           entitlement={entitlement}
           onActivate={handleActivate}
           onDeactivate={handleDeactivate}

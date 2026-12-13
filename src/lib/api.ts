@@ -405,6 +405,11 @@ export async function clearFaces(): Promise<void> {
   return invoke("clear_faces");
 }
 
+export async function scanFaces(): Promise<number> {
+  assertBridge();
+  return invoke<number>("scan_faces");
+}
+
 export async function setBackupDestination(destination: string): Promise<void> {
   assertBridge();
   return invoke("set_backup_destination", { destination });

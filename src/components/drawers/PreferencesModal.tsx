@@ -51,6 +51,7 @@ export function PreferencesModal({
   onExportTravel,
   onRebuildPreviews,
   onClearFaces,
+  onScanFaces,
   entitlement,
   onActivate,
   onDeactivate,
@@ -83,6 +84,7 @@ export function PreferencesModal({
   onExportTravel?: () => void;
   onRebuildPreviews?: () => void;
   onClearFaces?: () => void;
+  onScanFaces?: () => void;
   entitlement?: Entitlement;
   onActivate?: (key: string) => Promise<void>;
   onDeactivate?: () => Promise<void>;
@@ -338,6 +340,7 @@ export function PreferencesModal({
             onSettings={onSettings}
             onRebuildPreviews={onRebuildPreviews}
             onClearFaces={onClearFaces}
+            onScanFaces={onScanFaces}
           />
         ) : null}
         {group === "backup" ? (
@@ -673,11 +676,13 @@ function ProcessingPanel({
   onSettings,
   onRebuildPreviews,
   onClearFaces,
+  onScanFaces,
 }: {
   settings?: Settings;
   onSettings?: (next: Settings) => void;
   onRebuildPreviews?: () => void;
   onClearFaces?: () => void;
+  onScanFaces?: () => void;
 }) {
   if (!settings || !onSettings) {
     return (
@@ -712,7 +717,14 @@ function ProcessingPanel({
           />
         </div>
         {settings.detect_faces ? (
-          <div className="mt-3 flex justify-end">
+          <div className="mt-3 flex flex-wrap justify-end gap-2">
+            <button
+              type="button"
+              onClick={onScanFaces}
+              className="rounded-full border border-line px-3 py-1.5 text-xs text-foam hover:border-teal hover:text-teal"
+            >
+              Scan for faces now
+            </button>
             <button
               type="button"
               onClick={onClearFaces}

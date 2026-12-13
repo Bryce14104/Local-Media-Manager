@@ -17,7 +17,7 @@ use ort::value::Tensor;
 use thiserror::Error;
 
 use crate::db::{DbError, Library, VisionTarget};
-use crate::models::{AiSearchHit, ExifSnapshot};
+use crate::models::{AiSearchHit, ExifSnapshot, MediaKind};
 
 const INPUT: u32 = 640;
 const FACE_SCORE: f32 = 0.6;
@@ -514,6 +514,47 @@ fn assign_faces(library: &Library, media_id: i64, image: &RgbImage) -> Result<us
         stored += 1;
     }
     Ok(stored)
+}
+
+/// Run the face pass over frames that don't have faces yet — used when face
+/// detection is turned on after a library was already indexed.
+pub fn scan_faces<F>(library: &Library, mut progress: F) -> Result<usize, VisionError>
+where
+    F: FnMut(usize, usize, &str),
+{
+    if !faces_enabled() {
+        return Ok(0);
+    }
+    let media = library.list_media().map_err(VisionError::Database)?;
+    let already = library.media_with_faces().map_err(VisionError::Database)?;
+    let pending: Vec<_> = media
+        .into_iter()
+        .filter(|record| !already.contains(&record.id))
+        .filter(|record| record.media_kind != MediaKind::Video || record.thumbnail_path.is_some())
+        .collect();
+    let total = pending.len();
+    let mut found = 0usize;
+    for (index, record) in pending.iter().enumerate() {
+        if super::catalog_control::canceled() {
+            break;
+        }
+        super::catalog_control::wait_if_paused();
+        progress(index, total, "Finding faces");
+        let target = VisionTarget {
+            id: record.id,
+            file_path: record.file_path.clone(),
+            thumbnail_path: record.thumbnail_path.clone(),
+            media_kind: record.media_kind.as_str().to_string(),
+            exif_json: None,
+        };
+        if let Some(image) = load_pixels(&target)
+            && let Ok(count) = assign_faces(library, record.id, &image)
+        {
+            found += count;
+        }
+    }
+    progress(total, total, "Finding faces");
+    Ok(found)
 }
 
 fn detect_faces(det: &mut Session, image: &RgbImage) -> Result<Vec<DetectedFace>, VisionError> {

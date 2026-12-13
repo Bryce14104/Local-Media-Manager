@@ -630,6 +630,23 @@ pub fn clear_faces(state: State<'_, Library>) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub async fn scan_faces(
+    state: State<'_, Library>,
+    app: AppHandle,
+) -> Result<usize, String> {
+    let library = Library::clone(&*state);
+    let progress_app = app.clone();
+    async_runtime::spawn_blocking(move || {
+        services::scan_faces(&library, |done, total, label| {
+            emit_progress(&progress_app, "faces", done, total, label);
+        })
+        .map_err(|err| err.to_string())
+    })
+    .await
+    .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
 pub fn set_backup_destination(destination: String, state: State<'_, Library>) -> Result<(), String> {
     services::set_backup_destination(&state, &destination)
 }
