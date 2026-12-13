@@ -13,6 +13,7 @@ export function TelemetryBar({
   paused = false,
   statusLabel,
   onStatusClick,
+  onDownloadMap,
 }: {
   telemetry: Telemetry;
   gridZoom: number;
@@ -23,6 +24,7 @@ export function TelemetryBar({
   paused?: boolean;
   statusLabel?: string | null;
   onStatusClick?: () => void;
+  onDownloadMap?: () => void;
 }) {
   const scanning = telemetry.scanProgress != null && telemetry.scanProgress < 1;
   const percent = telemetry.scanProgress == null ? null : Math.round(telemetry.scanProgress * 100);
@@ -100,6 +102,16 @@ export function TelemetryBar({
         {onStop && scanning ? (
           <button type="button" onClick={onStop} className="shrink-0 text-[11px] text-mute hover:text-foam">
             Stop
+          </button>
+        ) : null}
+        {onDownloadMap ? (
+          <button
+            type="button"
+            onClick={onDownloadMap}
+            title="Download offline map tiles"
+            className="shrink-0 rounded-full border border-line px-2.5 py-0.5 text-[11px] text-foam hover:border-teal hover:text-teal"
+          >
+            Map tiles
           </button>
         ) : null}
         <button

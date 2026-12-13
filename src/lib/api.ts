@@ -12,6 +12,7 @@ import type {
   ImportPreview,
   RelinkReport,
   LibraryHealth,
+  Settings,
   UpdateCheck,
   VolumeRecord,
   WatchedRoot,
@@ -380,4 +381,14 @@ export async function deactivateLicense(): Promise<Entitlement> {
 export async function checkForUpdate(): Promise<UpdateCheck> {
   assertBridge();
   return invoke<UpdateCheck>("check_for_update");
+}
+
+export async function getSettings(): Promise<Settings> {
+  assertBridge();
+  return invoke<Settings>("get_settings");
+}
+
+export async function saveSettings(settings: Settings): Promise<Settings> {
+  assertBridge();
+  return invoke<Settings>("set_settings", { settings });
 }

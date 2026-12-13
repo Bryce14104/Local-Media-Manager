@@ -9,6 +9,7 @@ mod exif;
 mod library_ops;
 mod pool;
 mod scanner;
+mod settings;
 mod thumbs;
 mod update;
 mod vocab;
@@ -30,6 +31,7 @@ pub use entitlement::{
     entitlement, license_activate, license_deactivate, license_validate, Entitlement,
 };
 pub use update::{check as check_for_update, UpdateCheck};
+pub use settings::{apply as apply_settings, load as load_settings, save as save_settings, Settings};
 
 use crate::db::{DbError, Library, NewMedia};
 use crate::models::{ExportReport, MediaRecord, ScanReport, VolumeRecord};

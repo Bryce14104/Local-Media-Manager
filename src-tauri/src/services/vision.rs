@@ -6,6 +6,7 @@
 //! stay on this machine after the first download.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use image::imageops::FilterType;
@@ -80,7 +81,19 @@ pub fn warm_vision() -> Result<(), VisionError> {
     Ok(())
 }
 
+/// User override for the ONNX worker-thread count (0 = auto).
+static THREADS_OVERRIDE: AtomicUsize = AtomicUsize::new(0);
+
+/// Apply the user's thread preference. `None` restores the auto default.
+pub fn apply_threads(threads: Option<usize>) {
+    THREADS_OVERRIDE.store(threads.unwrap_or(0).min(32), Ordering::Relaxed);
+}
+
 fn worker_threads() -> usize {
+    let override_threads = THREADS_OVERRIDE.load(Ordering::Relaxed);
+    if override_threads > 0 {
+        return override_threads;
+    }
     let cores = std::thread::available_parallelism()
         .map(|count| count.get())
         .unwrap_or(4);

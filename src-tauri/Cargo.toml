@@ -1,6 +1,6 @@
 [package]
 name = "shelf"
-version = "0.2.3"
+version = "0.3.0"
 description = "Local-first media library. Files stay on this machine."
 edition = "2024"
 

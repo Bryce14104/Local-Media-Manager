@@ -194,7 +194,9 @@ pub fn entitlement(library: &Library) -> Entitlement {
             let mut ent = Entitlement::base("licensed", days_left, imports_left);
             ent.license_key_masked = Some(mask_key(key));
             ent.device_label = library.state_get(K_DEVICE_LABEL).ok().flatten();
-            ent.can_deactivate = library.state_get(K_ACTIVATION_ID).ok().flatten().is_some();
+            // A stored key can always be released, even if no seat was reserved
+            // (e.g. the benefit had no activation limit).
+            ent.can_deactivate = true;
             ent.offline = stale;
             if stale {
                 ent.message =
@@ -330,15 +332,20 @@ pub fn license_deactivate(library: &Library) -> Result<Entitlement, String> {
     let key = library.state_get(K_LICENSE_KEY).ok().flatten();
     let activation_id = library.state_get(K_ACTIVATION_ID).ok().flatten();
 
-    if let (Some(key), Some(activation_id)) = (key, activation_id) {
+    if let (Some(key), Some(activation_id)) = (key.as_deref(), activation_id.as_deref()) {
         let body = serde_json::json!({
             "key": key,
             "organization_id": POLAR_ORG_ID,
             "activation_id": activation_id,
         });
-        // Ignore the result: even if Polar is unreachable we still clear locally,
-        // so the user can re-activate elsewhere.
-        let _ = post_json(POLAR_DEACTIVATE, &body);
+        // Even if Polar is unreachable we still clear locally, so the user can
+        // re-activate elsewhere. Log the outcome either way.
+        match post_json(POLAR_DEACTIVATE, &body) {
+            Ok(_) => eprintln!("shelf licence: released the device seat on Polar"),
+            Err(error) => {
+                eprintln!("shelf licence: could not release the seat, clearing locally: {error}")
+            }
+        }
     }
 
     let _ = library.state_clear(K_LICENSE_KEY);

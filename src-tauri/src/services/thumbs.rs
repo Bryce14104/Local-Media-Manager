@@ -23,6 +23,26 @@ use super::pool::{catalog_threads, map_unordered, video_proxy_threads};
 
 const MAX_EDGE: u32 = 480;
 const PROXY_EDGE: u32 = 1280;
+
+use std::sync::atomic::{AtomicU32, AtomicU8};
+
+/// Runtime-overridable preview quality, set from user settings.
+static PROXY_EDGE_SETTING: AtomicU32 = AtomicU32::new(PROXY_EDGE);
+static JPEG_QUALITY_SETTING: AtomicU8 = AtomicU8::new(82);
+
+fn proxy_edge() -> u32 {
+    PROXY_EDGE_SETTING.load(Ordering::Relaxed)
+}
+
+fn jpeg_quality() -> u8 {
+    JPEG_QUALITY_SETTING.load(Ordering::Relaxed)
+}
+
+/// Apply user preview-quality settings (edge px, JPEG quality).
+pub fn apply_quality(proxy_edge_value: u32, jpeg_quality_value: u8) {
+    PROXY_EDGE_SETTING.store(proxy_edge_value.clamp(720, 2560), Ordering::Relaxed);
+    JPEG_QUALITY_SETTING.store(jpeg_quality_value.clamp(60, 95), Ordering::Relaxed);
+}
 const MAX_SOURCE: u64 = 80 * 1024 * 1024;
 const MIN_EMBEDDED: usize = 2 * 1024;
 static FRAME_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -260,7 +280,7 @@ pub fn write_thumbnail(source: &Path, destination: &Path) -> Result<(), ThumbErr
     if need_thumb || need_proxy {
         let image = trim_preview(decode_preview(source)?);
         if need_proxy {
-            save_fitted(&image, PROXY_EDGE, &proxy_path(destination))?;
+            save_fitted(&image, proxy_edge(), &proxy_path(destination))?;
         }
         if need_thumb {
             save_fitted(&image, MAX_EDGE, destination)?;
@@ -303,7 +323,7 @@ fn save_jpeg(image: &DynamicImage, destination: &Path) -> Result<(), ThumbError>
     {
         let mut file = File::create(&tmp).map_err(|err| ThumbError::Io(err.to_string()))?;
         let rgb = image.to_rgb8();
-        let mut encoder = JpegEncoder::new_with_quality(&mut file, 82);
+        let mut encoder = JpegEncoder::new_with_quality(&mut file, jpeg_quality());
         encoder
             .encode(rgb.as_raw(), rgb.width(), rgb.height(), ExtendedColorType::Rgb8)
             .map_err(|err| ThumbError::Decode(err.to_string()))?;

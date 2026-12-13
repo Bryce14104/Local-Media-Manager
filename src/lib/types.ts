@@ -195,3 +195,12 @@ export type UpdateCheck = {
   url: string;
   notes: string | null;
 };
+
+/** Persisted processing settings (stored in the backend `app_state`). */
+export type Settings = {
+  run_vision: boolean;
+  generate_previews: boolean;
+  preview_max_edge: number;
+  preview_jpeg_quality: number;
+  vision_threads: number | null;
+};

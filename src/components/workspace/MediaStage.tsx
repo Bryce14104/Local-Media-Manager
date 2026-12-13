@@ -32,6 +32,7 @@ type MediaStageProps = {
   selectingCache?: boolean;
   onCacheBounds?: (bounds: GeoBounds) => void;
   onCancelCache?: () => void;
+  onRequestCache?: (bounds: GeoBounds) => void;
   collapseBursts?: boolean;
   onDownload?: (id: string) => void;
   className?: string;
@@ -57,6 +58,7 @@ export function MediaStage({
   selectingCache = false,
   onCacheBounds,
   onCancelCache,
+  onRequestCache,
   collapseBursts = false,
   onDownload,
   className,
@@ -90,6 +92,7 @@ export function MediaStage({
           selectingCache={selectingCache}
           onCacheBounds={onCacheBounds}
           onCancelCache={onCancelCache}
+          onRequestCache={onRequestCache}
           className="min-h-[240px] min-w-0 flex-1"
         />
         <MediaTray items={items} primaryId={primaryId} onSelect={selectOnMap} />

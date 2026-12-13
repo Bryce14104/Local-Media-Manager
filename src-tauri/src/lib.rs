@@ -70,6 +70,7 @@ pub fn run() {
             // A failure must not stop the app from opening — vision features simply
             // stay unavailable until the models can be fetched.
             unsafe { std::env::set_var("SHELF_MODELS", &cache) };
+            services::apply_settings(&services::load_settings(&library));
             if let Err(error) = services::warm_vision() {
                 eprintln!("shelf index: vision unavailable: {error}");
             }
@@ -138,6 +139,8 @@ pub fn run() {
             commands::license_validate,
             commands::license_deactivate,
             commands::check_for_update,
+            commands::get_settings,
+            commands::set_settings,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Shelf");

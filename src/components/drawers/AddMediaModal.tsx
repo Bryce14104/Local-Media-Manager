@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { desktopBridgeAvailable } from "../../lib/api";
+import type { Settings } from "../../lib/types";
 
 type AddMediaModalProps = {
   onClose: () => void;
   busy: boolean;
+  settings?: Settings;
+  onSettings?: (next: Settings) => void;
   message: string | null;
   progress: number | null;
   error: string | null;
@@ -20,6 +23,8 @@ type AddMediaModalProps = {
 export function AddMediaModal({
   onClose,
   busy,
+  settings,
+  onSettings,
   message,
   progress,
   error,
@@ -157,6 +162,23 @@ export function AddMediaModal({
           }}
         />
       </div>
+      {settings && onSettings ? (
+        <div className="mt-4 rounded-2xl border border-line px-3 py-3">
+          <p className="text-xs uppercase tracking-wide text-mute">When importing</p>
+          <div className="mt-2 flex flex-col gap-2.5">
+            <MiniToggle
+              label="Run AI scan (search tags + faces)"
+              checked={settings.run_vision}
+              onChange={(value) => onSettings({ ...settings, run_vision: value })}
+            />
+            <MiniToggle
+              label="Write previews"
+              checked={settings.generate_previews}
+              onChange={(value) => onSettings({ ...settings, generate_previews: value })}
+            />
+          </div>
+        </div>
+      ) : null}
       {message ? <p className="mt-3 text-sm text-mute">{message}</p> : null}
       {progress != null ? (
         <div className="mt-3" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(progress * 100)}>
@@ -173,6 +195,31 @@ export function AddMediaModal({
         </button>
       </div>
     </Modal>
+  );
+}
+
+function MiniToggle({
+  label,
+  checked,
+  onChange,
+}: {
+  label: string;
+  checked: boolean;
+  onChange: (value: boolean) => void;
+}) {
+  return (
+    <label className="flex items-center justify-between gap-3 text-sm">
+      {label}
+      <button
+        type="button"
+        role="switch"
+        aria-checked={checked}
+        onClick={() => onChange(!checked)}
+        className={`h-5 w-9 shrink-0 rounded-full border ${checked ? "border-teal bg-teal/40" : "border-line bg-studio"}`}
+      >
+        <span className={`block h-4 w-4 rounded-full bg-foam transition ${checked ? "translate-x-4" : "translate-x-0.5"}`} />
+      </button>
+    </label>
   );
 }
 

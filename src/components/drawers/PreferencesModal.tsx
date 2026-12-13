@@ -1,7 +1,15 @@
 import { useState, type ReactNode } from "react";
 import { formatBytes } from "../../lib/format";
 import { openExternal, SHELF_PRICING_URL, SHELF_SITE } from "../../lib/license";
-import type { Entitlement } from "../../lib/types";
+import {
+  PREVIEW_PRESETS,
+  POWER_PRESETS,
+  applyPowerPreset,
+  applyPreviewPreset,
+  powerPresetId,
+  previewPresetId,
+} from "../../lib/settings";
+import type { Entitlement, Settings } from "../../lib/types";
 import { formatLatitude, formatLongitude } from "../../studio/geo";
 import { TILE_ATTRIBUTION, TILE_BUDGET, cacheRegion, clearAllRegions, clearRegion, planRegion } from "../../studio/mapLibrary";
 import { ZOOM_STEPS, type MapZoom } from "../../studio/mapRegions";
@@ -15,6 +23,7 @@ const GROUPS = [
   { id: "library", label: "Library" },
   { id: "playback", label: "Playback" },
   { id: "map", label: "Map" },
+  { id: "processing", label: "Processing" },
   { id: "licence", label: "Licence" },
 ] as const;
 
@@ -43,6 +52,8 @@ export function PreferencesModal({
   onActivate,
   onDeactivate,
   initialGroup = "library",
+  settings,
+  onSettings,
 }: {
   onClose: () => void;
   maxZoom: MapZoom;
@@ -66,6 +77,8 @@ export function PreferencesModal({
   onActivate?: (key: string) => Promise<void>;
   onDeactivate?: () => Promise<void>;
   initialGroup?: PrefGroup;
+  settings?: Settings;
+  onSettings?: (next: Settings) => void;
 }) {
   const [group, setGroup] = useState<PrefGroup>(initialGroup);
   const library = useMapLibrary();
@@ -286,6 +299,9 @@ export function PreferencesModal({
         ) : null}
         {group === "licence" ? (
           <LicencePanel entitlement={entitlement} onActivate={onActivate} onDeactivate={onDeactivate} />
+        ) : null}
+        {group === "processing" ? (
+          <ProcessingPanel settings={settings} onSettings={onSettings} onRebuildPreviews={onRebuildPreviews} />
         ) : null}
       </div>
 
@@ -566,6 +582,107 @@ function TrialMeter({ label, value, total }: { label: string; value: number; tot
           style={{ width: `${percent * 100}%` }}
         />
       </div>
+    </div>
+  );
+}
+
+function PresetRow({
+  options,
+  activeId,
+  onPick,
+}: {
+  options: readonly { id: string; label: string; note: string }[];
+  activeId: string;
+  onPick: (id: string) => void;
+}) {
+  return (
+    <div className="grid grid-cols-4 gap-1">
+      {options.map((option) => (
+        <button
+          key={option.id}
+          type="button"
+          onClick={() => onPick(option.id)}
+          title={option.note}
+          className={`rounded-lg border px-2 py-1.5 text-xs ${
+            option.id === activeId ? "border-teal bg-teal/10 text-teal" : "border-line text-mute hover:text-foam"
+          }`}
+        >
+          {option.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function ProcessingPanel({
+  settings,
+  onSettings,
+  onRebuildPreviews,
+}: {
+  settings?: Settings;
+  onSettings?: (next: Settings) => void;
+  onRebuildPreviews?: () => void;
+}) {
+  if (!settings || !onSettings) {
+    return (
+      <PrefCard title="Processing" hint="Available in the desktop app.">
+        <p className="text-sm text-mute">Run the desktop build to change these settings.</p>
+      </PrefCard>
+    );
+  }
+  const previewId = previewPresetId(settings);
+  const powerId = powerPresetId(settings);
+  const preview = PREVIEW_PRESETS.find((entry) => entry.id === previewId);
+  const power = POWER_PRESETS.find((entry) => entry.id === powerId);
+
+  return (
+    <div className="space-y-3">
+      <PrefCard title="After an import" hint="Choose what Shelf does once files are indexed.">
+        <div className="space-y-3">
+          <PrefToggle
+            label="Run AI scan (search tags + faces)"
+            checked={settings.run_vision}
+            onChange={(value) => onSettings({ ...settings, run_vision: value })}
+          />
+          <PrefToggle
+            label="Write previews"
+            checked={settings.generate_previews}
+            onChange={(value) => onSettings({ ...settings, generate_previews: value })}
+          />
+        </div>
+      </PrefCard>
+
+      <PrefCard
+        title="Preview quality"
+        hint="How large the previews saved on this computer are. Higher is sharper but uses more disk."
+      >
+        <PresetRow
+          options={PREVIEW_PRESETS}
+          activeId={previewId}
+          onPick={(id) => onSettings(applyPreviewPreset(settings, id))}
+        />
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-mute">
+          <span>
+            {preview?.note ?? "Custom"} · {settings.preview_max_edge}px · JPEG q{settings.preview_jpeg_quality}
+          </span>
+          {onRebuildPreviews ? (
+            <button type="button" onClick={onRebuildPreviews} className="underline hover:text-foam">
+              Rebuild previews
+            </button>
+          ) : null}
+        </div>
+      </PrefCard>
+
+      <PrefCard
+        title="AI power"
+        hint="How much CPU the local tagging uses. Balanced adapts to your machine."
+      >
+        <PresetRow options={POWER_PRESETS} activeId={powerId} onPick={(id) => onSettings(applyPowerPreset(settings, id))} />
+        <p className="mt-2 text-[11px] text-mute">
+          {power?.note ?? "Custom"} ·{" "}
+          {settings.vision_threads == null ? "auto threads" : `${settings.vision_threads} threads`}
+        </p>
+      </PrefCard>
     </div>
   );
 }

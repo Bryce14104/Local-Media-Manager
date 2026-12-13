@@ -174,30 +174,36 @@ pub fn spawn_catalog_jobs_with(library: Library, app: AppHandle, force_previews:
     std::thread::spawn(move || {
         let _guard = CATALOG_JOB.lock().unwrap_or_else(|err| err.into_inner());
         services::begin_job();
+        let settings = services::load_settings(&library);
+        services::apply_settings(&settings);
         eprintln!("shelf index: catalog job started");
         if !services::ffmpeg_available() {
             emit_progress(&app, "warning", 0, 1, "Install ffmpeg to play video proxies");
         }
-        let ready = services::generate_previews(
-            &library,
-            |done, total| {
-                emit_progress(&app, "thumbnails", done, total, "Writing previews");
-            },
-            |item| {
-                let _ = app.emit("thumbnail-ready", item);
-            },
-            force_previews,
-        );
-        eprintln!("shelf index: wrote {} previews", ready.len());
+        if settings.generate_previews || force_previews {
+            let ready = services::generate_previews(
+                &library,
+                |done, total| {
+                    emit_progress(&app, "thumbnails", done, total, "Writing previews");
+                },
+                |item| {
+                    let _ = app.emit("thumbnail-ready", item);
+                },
+                force_previews,
+            );
+            eprintln!("shelf index: wrote {} previews", ready.len());
+        }
         if services::canceled() {
             emit_progress(&app, "done", 1, 1, "Catalog stopped");
             return;
         }
-        emit_progress(&app, "vision", 0, 1, "Tagging photos");
-        if let Err(error) = services::recognize_library(&library, |done, total, label| {
-            emit_progress(&app, "vision", done, total, label);
-        }) {
-            eprintln!("shelf index: visual tagging failed: {error}");
+        if settings.run_vision {
+            emit_progress(&app, "vision", 0, 1, "Tagging photos");
+            if let Err(error) = services::recognize_library(&library, |done, total, label| {
+                emit_progress(&app, "vision", done, total, label);
+            }) {
+                eprintln!("shelf index: visual tagging failed: {error}");
+            }
         }
         if !services::canceled() {
             let hinted = services::score_cull(&library);
@@ -584,4 +590,17 @@ pub fn license_deactivate(state: State<'_, Library>) -> Result<services::Entitle
 #[tauri::command]
 pub fn check_for_update() -> Result<services::UpdateCheck, String> {
     services::check_for_update()
+}
+
+#[tauri::command]
+pub fn get_settings(state: State<'_, Library>) -> Result<services::Settings, String> {
+    Ok(services::load_settings(&state))
+}
+
+#[tauri::command]
+pub fn set_settings(
+    settings: services::Settings,
+    state: State<'_, Library>,
+) -> Result<services::Settings, String> {
+    services::save_settings(&state, settings)
 }

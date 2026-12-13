@@ -31,6 +31,8 @@ import {
   exportSubclip,
   rebuildPreviews,
   ffmpegStatus,
+  getSettings,
+  saveSettings,
   mergePeople,
   splitFace,
   removeFromLibrary,
@@ -52,7 +54,7 @@ import {
   rescanWatched,
   removeVolume,
 } from "../lib/api";
-import type { AlbumRecord, ConceptIndex, Entitlement, ImportPreview, MediaKind, MediaRecord, VolumeRecord, WatchedRoot } from "../lib/types";
+import type { AlbumRecord, ConceptIndex, Entitlement, ImportPreview, MediaKind, MediaRecord, Settings, VolumeRecord, WatchedRoot } from "../lib/types";
 import { AddMediaModal, Modal } from "../components/drawers/AddMediaModal";
 import { UpgradeModal } from "../components/drawers/UpgradeModal";
 import { HelpModal } from "../components/drawers/HelpModal";
@@ -102,6 +104,7 @@ import {
   writePersonAliases,
 } from "./libraryPrefs";
 import { numericSuffix } from "./insights";
+import { DEFAULT_SETTINGS } from "../lib/settings";
 import { readSlideshowSettings, writeSlideshowSettings, type SlideshowSettings } from "./slideshow";
 import type { MapZoom } from "./mapRegions";
 import { applySearchMode, filterLabel, matchesFilters, parseQuery, suggestions, upsertFilter } from "./query";
@@ -158,6 +161,7 @@ export function Workspace() {
   const locked = isLocked(entitlement);
   const [upgradeOpen, setUpgradeOpen] = useState(false);
   const [prefGroup, setPrefGroup] = useState<PrefGroup>("library");
+  const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
   const [items, setItems] = useState<StudioItem[]>(() => (desktop ? [] : createCatalog()));
   const [query, setQuery] = useState("");
   const [aiSearch, setAiSearch] = useState(storedAiSearch);
@@ -235,6 +239,27 @@ export function Workspace() {
       cancel = true;
     };
   }, []);
+
+  useEffect(() => {
+    if (!desktopBridgeAvailable()) return;
+    let cancel = false;
+    void getSettings()
+      .then((next) => {
+        if (!cancel) setSettings(next);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancel = true;
+    };
+  }, []);
+
+  function changeSettings(next: Settings) {
+    setSettings(next);
+    if (!desktopBridgeAvailable()) return;
+    void saveSettings(next)
+      .then(setSettings)
+      .catch(reportError);
+  }
   const [wantOriginal, setWantOriginal] = useState(false);
   const [conceptIndex, setConceptIndex] = useState<ConceptIndex | null>(null);
   const [conceptsLive, setConceptsLive] = useState(() => desktopBridgeAvailable());
@@ -671,6 +696,20 @@ export function Workspace() {
   function openLicencePreferences() {
     setSelectingCache(false);
     setPrefGroup("licence");
+    setModal("preferences");
+  }
+
+  function openMapPreferences() {
+    setSelectingCache(false);
+    setPrefGroup("map");
+    setModal("preferences");
+  }
+
+  /** The map asked to cache the area it is showing. */
+  function requestCacheFromMap(bounds: GeoBounds) {
+    setCacheBounds(bounds);
+    setSelectingCache(false);
+    setPrefGroup("map");
     setModal("preferences");
   }
 
@@ -1858,6 +1897,7 @@ export function Workspace() {
             selectingCache={selectingCache}
             onCacheBounds={finishCacheSelect}
             onCancelCache={cancelCacheSelect}
+            onRequestCache={requestCacheFromMap}
             collapseBursts={collapseBursts}
             onDownload={(id) => void downloadToComputer(id)}
           />
@@ -1974,6 +2014,7 @@ export function Workspace() {
         paused={catalogPaused}
         statusLabel={entitlementLabel(entitlement)}
         onStatusClick={openStatusLink}
+        onDownloadMap={openMapPreferences}
         onPause={() => {
           const next = !catalogPaused;
           setCatalogPaused(next);
@@ -1994,6 +2035,8 @@ export function Workspace() {
             setImportMessage(null);
           }}
           busy={importBusy}
+          settings={settings}
+          onSettings={changeSettings}
           message={importMessage}
           progress={importBusy ? telemetry.scanProgress : null}
           error={importError}
@@ -2058,6 +2101,8 @@ export function Workspace() {
           onActivate={handleActivate}
           onDeactivate={handleDeactivate}
           initialGroup={prefGroup}
+          settings={settings}
+          onSettings={changeSettings}
         />
       ) : null}
       {confirmDelete ? (

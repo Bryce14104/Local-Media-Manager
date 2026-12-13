@@ -30,6 +30,7 @@ type MediaMapProps = {
   selectingCache?: boolean;
   onCacheBounds?: (bounds: GeoBounds) => void;
   onCancelCache?: () => void;
+  onRequestCache?: (bounds: GeoBounds) => void;
   onOpen: (id: string) => void;
   onRegion: (bounds: GeoBounds) => void;
   onCluster: (ids: string[], label: string) => void;
@@ -69,6 +70,7 @@ export function MediaMap({
   selectingCache = false,
   onCacheBounds,
   onCancelCache,
+  onRequestCache,
   onOpen,
   onRegion,
   onCluster,
@@ -82,6 +84,7 @@ export function MediaMap({
   const [tool, setTool] = useState<Tool>("pan");
   const [rubber, setRubber] = useState<WorldBox | null>(null);
   const [preview, setPreview] = useState<Preview | null>(null);
+  const [cachePromptDismissed, setCachePromptDismissed] = useState(false);
   const library = useMapLibrary();
   const viewRef = useRef(view);
   const sizeRef = useRef(size);
@@ -193,6 +196,15 @@ export function MediaMap({
   ];
   const groups = useMemo(() => groupPins(located, view, size), [located, view, size]);
   const previewItem = preview ? items.find((item) => item.id === preview.id) ?? null : null;
+  const viewBounds = boundsFromBox({ x: view.x, y: view.y, w: view.w, h: view.h });
+  const showCachePrompt =
+    Boolean(onRequestCache) &&
+    library.ready &&
+    library.job == null &&
+    !selectingCache &&
+    !cachePromptDismissed &&
+    view.w < 96 &&
+    detailTiles.length === 0;
 
   function focusItems(list: StudioItem[]) {
     const box = sizeRef.current;
@@ -346,6 +358,31 @@ export function MediaMap({
         <p className="pointer-events-none absolute bottom-3 left-3 z-20 max-w-[14rem] rounded-full border border-teal/40 bg-studio/80 px-2.5 py-1 text-xs text-teal">
           Offline tiles · {detailNames.join(", ")}
         </p>
+      ) : null}
+      {showCachePrompt ? (
+        <div className="absolute left-1/2 top-3 z-30 w-[min(23rem,90%)] -translate-x-1/2 rounded-2xl border border-teal/40 bg-studio/95 px-3 py-2.5 shadow-xl">
+          <p className="text-sm text-foam">Map tiles for this area aren’t saved yet.</p>
+          <p className="mt-0.5 text-xs text-mute">Download them so this map works offline later.</p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                onRequestCache?.(viewBounds);
+                setCachePromptDismissed(true);
+              }}
+              className="rounded-full bg-teal px-3 py-1.5 text-xs font-medium text-teal-ink"
+            >
+              Download tiles
+            </button>
+            <button
+              type="button"
+              onClick={() => setCachePromptDismissed(true)}
+              className="rounded-full border border-line px-3 py-1.5 text-xs text-mute hover:text-foam"
+            >
+              Not now
+            </button>
+          </div>
+        </div>
       ) : null}
       {detailTiles.length > 0 ? (
         <p className="pointer-events-none absolute bottom-3 right-3 z-20 max-w-[12rem] text-right text-[10px] leading-snug text-mute">{TILE_ATTRIBUTION}</p>
