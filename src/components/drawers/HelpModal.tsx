@@ -1,5 +1,8 @@
 import { useState } from "react";
 import { Modal } from "./AddMediaModal";
+import { checkForUpdate, desktopBridgeAvailable } from "../../lib/api";
+import { openExternal, openSupport, SHELF_SITE } from "../../lib/license";
+import type { UpdateCheck } from "../../lib/types";
 
 const TOPICS = [
   {
@@ -64,6 +67,22 @@ const TOPICS = [
 export function HelpModal({ onClose }: { onClose: () => void }) {
   const [topicId, setTopicId] = useState<(typeof TOPICS)[number]["id"]>("start");
   const topic = TOPICS.find((entry) => entry.id === topicId) ?? TOPICS[0];
+  const [update, setUpdate] = useState<UpdateCheck | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [updateError, setUpdateError] = useState<string | null>(null);
+
+  async function checkUpdates() {
+    if (checking) return;
+    setChecking(true);
+    setUpdateError(null);
+    try {
+      setUpdate(await checkForUpdate());
+    } catch (error) {
+      setUpdateError(error instanceof Error ? error.message : "Could not check for updates.");
+    } finally {
+      setChecking(false);
+    }
+  }
 
   return (
     <Modal title="Help" onClose={onClose} wide>
@@ -90,11 +109,54 @@ export function HelpModal({ onClose }: { onClose: () => void }) {
           ))}
         </ol>
       </div>
-      <div className="mt-4 flex justify-end">
-        <button type="button" onClick={onClose} className="rounded-full bg-teal px-4 py-2 text-sm font-medium text-teal-ink">
+
+      <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-line pt-4">
+        <button
+          type="button"
+          onClick={() => void openSupport("Shelf support")}
+          className="rounded-full border border-line px-3 py-1.5 text-xs text-mute hover:border-mute hover:text-foam"
+        >
+          Contact support
+        </button>
+        <button
+          type="button"
+          onClick={() => void openExternal(`${SHELF_SITE}/#contact`)}
+          className="rounded-full border border-line px-3 py-1.5 text-xs text-mute hover:border-mute hover:text-foam"
+        >
+          Website
+        </button>
+        {desktopBridgeAvailable() ? (
+          <button
+            type="button"
+            onClick={() => void checkUpdates()}
+            disabled={checking}
+            className="rounded-full border border-line px-3 py-1.5 text-xs text-mute hover:border-mute hover:text-foam disabled:opacity-40"
+          >
+            {checking ? "Checking…" : "Check for updates"}
+          </button>
+        ) : null}
+        <button
+          type="button"
+          onClick={onClose}
+          className="ml-auto rounded-full bg-teal px-4 py-2 text-sm font-medium text-teal-ink"
+        >
           Close
         </button>
       </div>
+
+      {update ? (
+        <p className={`mt-3 text-xs ${update.update_available ? "text-teal" : "text-mute"}`}>
+          {update.update_available
+            ? `Shelf ${update.latest} is available — you have ${update.current}.`
+            : `You're on the latest version (${update.current}).`}
+          {update.update_available && update.url ? (
+            <button type="button" onClick={() => void openExternal(update.url)} className="ml-2 underline hover:text-foam">
+              Download
+            </button>
+          ) : null}
+        </p>
+      ) : null}
+      {updateError ? <p className="mt-3 text-xs text-danger">{updateError}</p> : null}
     </Modal>
   );
 }

@@ -15,3 +15,15 @@
   [headers.values]
     X-Content-Type-Options = "nosniff"
     Referrer-Policy = "strict-origin-when-cross-origin"
+
+# Same-origin download path → latest GitHub release asset.
+[[redirects]]
+  from = "/download/:asset"
+  to = "https://github.com/Bryce14104/Local-Media-Manager/releases/latest/download/:asset"
+  status = 302
+
+# Pinned fallback (HTML default when the API is unreachable).
+[[redirects]]
+  from = "/download/:tag/:asset"
+  to = "https://github.com/Bryce14104/Local-Media-Manager/releases/download/:tag/:asset"
+  status = 302

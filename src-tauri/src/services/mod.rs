@@ -10,6 +10,7 @@ mod library_ops;
 mod pool;
 mod scanner;
 mod thumbs;
+mod update;
 mod vocab;
 mod vision;
 pub mod volumes;
@@ -29,6 +30,7 @@ pub use cull::score_library as score_cull;
 pub use entitlement::{
     entitlement, license_activate, license_deactivate, license_validate, Entitlement,
 };
+pub use update::{check as check_for_update, UpdateCheck};
 
 use crate::db::{DbError, Library, NewMedia};
 use crate::models::{ExportReport, MediaRecord, ScanReport, VolumeRecord};

@@ -1,17 +1,21 @@
 /* Shelf site — resolves download buttons to the latest GitHub release.
-   Static, no build step. Falls back to the releases page if the API is
-   unavailable or rate-limited, so no button is ever dead. */
+   Static, no build step.
+
+   Buttons point at a same-origin path (/download/<asset>) that Netlify
+   redirects to the GitHub release asset. Because the link is same-origin, the
+   `download` attribute applies and GitHub also sends Content-Disposition:
+   attachment — so the file downloads and the page never navigates away.
+   If the GitHub API is unreachable the baked-in fallback names still work. */
 (function () {
   "use strict";
 
   var REPO = "Bryce14104/Local-Media-Manager";
-  var RELEASES = "https://github.com/" + REPO + "/releases/latest";
   var API = "https://api.github.com/repos/" + REPO + "/releases/latest";
   var CACHE_KEY = "shelf-latest-release";
-  var CACHE_TTL = 15 * 60 * 1000; // 15 min
+  var CACHE_TTL = 6 * 60 * 60 * 1000; // 6 hours
 
   // Match release assets by filename suffix only — the version inside the
-  // filenames does not track the tag (e.g. Shelf_0.1.0_* under v0.1.1-beta).
+  // filenames does not always track the tag.
   var MATCHERS = {
     "macos-arm64": function (n) { return /_aarch64\.dmg$/.test(n); },
     "macos-x64": function (n) { return /_x64\.dmg$/.test(n); },
@@ -34,8 +38,7 @@
     var key = null;
     if (os === "macos") {
       var arch = (uaData.architecture || "").toLowerCase();
-      var intel = /x86|intel|amd64/.test(arch);
-      key = intel ? "macos-x64" : "macos-arm64";
+      key = /x86|intel|amd64/.test(arch) ? "macos-x64" : "macos-arm64";
     } else if (os === "windows") {
       key = "windows";
     } else if (os === "linux") {
@@ -45,27 +48,25 @@
   }
 
   function resolve(assets) {
-    var out = {};
+    var names = {};
     Object.keys(MATCHERS).forEach(function (key) {
       var match = assets.filter(function (a) { return MATCHERS[key](a.name); })[0];
-      if (match) out[key] = match.browser_download_url;
+      if (match) names[key] = match.name;
     });
-    return out;
+    return names;
   }
 
-  function apply(urls) {
-    var nodes = document.querySelectorAll("[data-download]");
-    Array.prototype.forEach.call(nodes, function (node) {
+  function apply(names) {
+    var det = detect();
+    Array.prototype.forEach.call(document.querySelectorAll("[data-download]"), function (node) {
       var key = node.getAttribute("data-download");
-      if (key === "auto") {
-        var det = detect();
-        if (det.key && urls[det.key]) node.setAttribute("href", urls[det.key]);
-      } else if (urls[key]) {
-        node.setAttribute("href", urls[key]);
+      var name = key === "auto" ? (det.key && names[det.key]) : names[key];
+      if (name) {
+        node.setAttribute("href", "/download/" + name);
+        node.setAttribute("download", "");
       }
     });
 
-    var det = detect();
     if (det.key) {
       var target = document.querySelector('[data-download="' + det.key + '"]');
       if (target && target.classList.contains("dl-item")) {
@@ -79,8 +80,8 @@
       }
       var label = document.getElementById("hero-download-label");
       if (label) {
-        var names = { macos: "macOS", windows: "Windows", linux: "Linux" };
-        if (names[det.os]) label.textContent = "Download for " + names[det.os];
+        var names2 = { macos: "macOS", windows: "Windows", linux: "Linux" };
+        if (names2[det.os]) label.textContent = "Download for " + names2[det.os];
       }
     }
   }
@@ -91,12 +92,12 @@
       if (!raw) return null;
       var parsed = JSON.parse(raw);
       if (!parsed || Date.now() - parsed.at > CACHE_TTL) return null;
-      return parsed.urls;
+      return parsed.names;
     } catch (e) { return null; }
   }
 
-  function writeCache(urls) {
-    try { sessionStorage.setItem(CACHE_KEY, JSON.stringify({ at: Date.now(), urls: urls })); }
+  function writeCache(names) {
+    try { sessionStorage.setItem(CACHE_KEY, JSON.stringify({ at: Date.now(), names: names })); }
     catch (e) { /* ignore */ }
   }
 
@@ -116,22 +117,16 @@
         return res.json();
       })
       .then(function (release) {
-        var assets = Array.isArray(release.assets) ? release.assets : [];
-        var urls = resolve(assets);
-        if (Object.keys(urls).length === 0) throw new Error("no matching assets");
-        writeCache(urls);
-        apply(urls);
+        var names = resolve(Array.isArray(release.assets) ? release.assets : []);
+        if (Object.keys(names).length === 0) throw new Error("no matching assets");
+        writeCache(names);
+        apply(names);
       })
       .catch(function () {
-        // Buttons already point at RELEASES from the HTML; just keep that.
+        // Buttons keep their baked-in /download/ fallbacks from the HTML.
       })
       .finally(function () { if (timer) clearTimeout(timer); });
   }
-
-  // Ensure the fallback is always present even if an href was emptied.
-  Array.prototype.forEach.call(document.querySelectorAll("[data-download]"), function (n) {
-    if (!n.getAttribute("href")) n.setAttribute("href", RELEASES);
-  });
 
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", load);

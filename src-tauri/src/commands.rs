@@ -580,3 +580,8 @@ pub fn license_validate(state: State<'_, Library>) -> Result<services::Entitleme
 pub fn license_deactivate(state: State<'_, Library>) -> Result<services::Entitlement, String> {
     services::license_deactivate(&state)
 }
+
+#[tauri::command]
+pub fn check_for_update() -> Result<services::UpdateCheck, String> {
+    services::check_for_update()
+}

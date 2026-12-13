@@ -186,3 +186,12 @@ export type Entitlement = {
   offline: boolean;
   message: string | null;
 };
+
+/** Result of checking GitHub for a newer build. */
+export type UpdateCheck = {
+  current: string;
+  latest: string;
+  update_available: boolean;
+  url: string;
+  notes: string | null;
+};

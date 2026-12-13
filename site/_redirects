@@ -1,1 +1,8 @@
 /thanks  /thanks.html  200
+
+# Same-origin download path: the browser downloads the asset (GitHub sends
+# Content-Disposition: attachment) and the page never navigates away.
+/download/:asset  https://github.com/Bryce14104/Local-Media-Manager/releases/latest/download/:asset  302
+
+# Pinned fallback used in the HTML when the GitHub API is unreachable.
+/download/:tag/:asset  https://github.com/Bryce14104/Local-Media-Manager/releases/download/:tag/:asset  302

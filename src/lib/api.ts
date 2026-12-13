@@ -12,6 +12,7 @@ import type {
   ImportPreview,
   RelinkReport,
   LibraryHealth,
+  UpdateCheck,
   VolumeRecord,
   WatchedRoot,
 } from "./types";
@@ -374,4 +375,9 @@ export async function validateLicense(): Promise<Entitlement> {
 export async function deactivateLicense(): Promise<Entitlement> {
   assertBridge();
   return invoke<Entitlement>("license_deactivate");
+}
+
+export async function checkForUpdate(): Promise<UpdateCheck> {
+  assertBridge();
+  return invoke<UpdateCheck>("check_for_update");
 }

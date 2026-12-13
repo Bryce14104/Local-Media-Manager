@@ -137,6 +137,7 @@ pub fn run() {
             commands::license_activate,
             commands::license_validate,
             commands::license_deactivate,
+            commands::check_for_update,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Shelf");
