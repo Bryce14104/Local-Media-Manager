@@ -3,6 +3,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import type {
   AlbumRecord,
   ConceptIndex,
+  Entitlement,
   ExportReport,
   InsightSnapshot,
   LibrarySummary,
@@ -353,4 +354,24 @@ export async function rebuildPreviews(): Promise<void> {
 export async function ffmpegStatus(): Promise<boolean> {
   assertBridge();
   return invoke<boolean>("ffmpeg_status");
+}
+
+export async function fetchEntitlement(): Promise<Entitlement> {
+  assertBridge();
+  return invoke<Entitlement>("entitlement");
+}
+
+export async function activateLicense(key: string): Promise<Entitlement> {
+  assertBridge();
+  return invoke<Entitlement>("license_activate", { key });
+}
+
+export async function validateLicense(): Promise<Entitlement> {
+  assertBridge();
+  return invoke<Entitlement>("license_validate");
+}
+
+export async function deactivateLicense(): Promise<Entitlement> {
+  assertBridge();
+  return invoke<Entitlement>("license_deactivate");
 }

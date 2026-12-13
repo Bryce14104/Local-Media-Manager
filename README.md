@@ -4,6 +4,14 @@ Shelf is a local-first media library for Windows, macOS, and Linux. It indexes p
 
 The desktop shell is [Tauri 2](https://tauri.app/). The backend is Rust. The interface is React, TypeScript, and Tailwind CSS.
 
+## Licensing
+
+Shelf is paid software with a **14-day free trial** (or 2,000 imported files, whichever comes first). After the trial, browsing and exporting keep working; importing and library changes need a licence.
+
+Licences are sold through [Polar](https://polar.sh) and issued as keys (`SHELF-…`). The app validates and activates a key against Polar's public customer-portal API — there is no licence server and no secret is shipped in the binary. Keys and the trial clock live in the local `app_state` table; a device seat can be freed from the Polar customer portal. Manage keys in **Preferences → Licence**.
+
+The marketing site lives in `site/` — plain static HTML/CSS/JS, deployed to Netlify at <https://shelf-media.netlify.app>. Download buttons resolve against the latest GitHub release at runtime.
+
 ## Layout
 
 ```text
@@ -98,4 +106,4 @@ Hidden names are skipped. Symbolic links are not followed. A later scan leaves a
 
 
 
-Copyright © 2026 Bryce. All rights reserved. Source code is visible for transparency during the public beta; redistribution or commercial use is not permitted.
+Copyright © 2026 Bryce. All rights reserved. Source code is visible for transparency while Shelf is in early release; redistribution or commercial use is not permitted.

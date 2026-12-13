@@ -31,10 +31,29 @@ pub fn run() {
                 .map(|raw| PathBuf::from(raw.trim()))
                 .filter(|path| path.is_file())
                 .unwrap_or_else(|| directory.join("library.sqlite"));
-            let library = Library::open(sqlite).map_err(|err| {
-                let boxed: Box<dyn std::error::Error> = Box::new(err);
-                boxed
-            })?;
+            let library = {
+                let fallback = directory.join("library.sqlite");
+                match Library::open(&sqlite) {
+                    Ok(library) => library,
+                    Err(error) => {
+                        eprintln!("shelf: could not open library at {}: {error}", sqlite.display());
+                        if sqlite == fallback {
+                            // Move the unreadable file aside so a fresh one can open.
+                            let stamp = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map(|d| d.as_secs())
+                                .unwrap_or(0);
+                            let aside = directory.join(format!("library.corrupt-{stamp}.sqlite"));
+                            let _ = std::fs::rename(&fallback, &aside);
+                            eprintln!("shelf: moved the unreadable library to {}", aside.display());
+                        }
+                        Library::open(&fallback).map_err(|err| {
+                            let boxed: Box<dyn std::error::Error> = Box::new(err);
+                            boxed
+                        })?
+                    }
+                }
+            };
             let cache = directory.join("models");
             std::fs::create_dir_all(&cache)?;
             if let Ok(resources) = app.path().resource_dir() {
@@ -48,11 +67,11 @@ pub fn run() {
                 }
             }
             // CLIP weights download here on first launch if they were not bundled.
+            // A failure must not stop the app from opening — vision features simply
+            // stay unavailable until the models can be fetched.
             unsafe { std::env::set_var("SHELF_MODELS", &cache) };
             if let Err(error) = services::warm_vision() {
-                eprintln!("shelf index: CRITICAL ort initialization failed: {error}");
-                let boxed: Box<dyn std::error::Error> = Box::new(error);
-                return Err(boxed);
+                eprintln!("shelf index: vision unavailable: {error}");
             }
             services::sync_volumes(&library);
             if let Ok(mut media) = library.list_media() {
@@ -114,6 +133,10 @@ pub fn run() {
             commands::export_subclip,
             commands::rebuild_previews,
             commands::ffmpeg_status,
+            commands::entitlement,
+            commands::license_activate,
+            commands::license_validate,
+            commands::license_deactivate,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Shelf");

@@ -27,6 +27,10 @@ src-tauri/models/face_recognition_sface_2021dec.onnx
 *.sqlite-wal
 *.sqlite-shm
 
+# Large local showcase media — the site uses optimised copies under site/assets
+Shelf Showcase Video.mov
+Shelf-showcase/
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json

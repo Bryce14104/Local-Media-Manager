@@ -137,7 +137,7 @@ export function SourceList({
           type="button"
           onClick={onAddFolder}
           aria-disabled={importsLocked || undefined}
-          title={importsLocked ? "Beta ended — imports are locked" : undefined}
+          title={importsLocked ? "Trial ended — imports are locked" : undefined}
           className={`flex flex-1 items-center justify-center gap-1 rounded-lg px-1.5 py-1.5 text-[11px] hover:bg-raised ${
             importsLocked ? "text-mute opacity-50" : "text-foam"
           }`}
@@ -149,7 +149,7 @@ export function SourceList({
           type="button"
           onClick={onRescan}
           aria-disabled={importsLocked || undefined}
-          title={importsLocked ? "Beta ended — imports are locked" : undefined}
+          title={importsLocked ? "Trial ended — imports are locked" : undefined}
           className={`flex flex-1 items-center justify-center gap-1 rounded-lg px-1.5 py-1.5 text-[11px] hover:bg-raised ${
             importsLocked ? "text-mute opacity-50" : "text-foam"
           }`}
@@ -309,7 +309,7 @@ function DriveRow({
                 disabled={importsLocked || !drive.online}
                 title={
                   importsLocked
-                    ? "Beta ended — imports are locked"
+                    ? "Trial ended — imports are locked"
                     : drive.online
                       ? "Rescan this drive"
                       : "Plug the drive in to scan"

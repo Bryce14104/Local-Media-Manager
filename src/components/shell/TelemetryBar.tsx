@@ -1,4 +1,4 @@
-import { openBetaFeedback } from "../../lib/beta";
+import { openSupport } from "../../lib/license";
 import { gridZoomLabel } from "../../studio/gridZoom";
 import { pipelineReadout } from "../../studio/pipeline";
 import type { PipelineStatus, Telemetry } from "../../studio/types";
@@ -11,8 +11,8 @@ export function TelemetryBar({
   onPause,
   onStop,
   paused = false,
-  betaLabel,
-  onBetaClick,
+  statusLabel,
+  onStatusClick,
 }: {
   telemetry: Telemetry;
   gridZoom: number;
@@ -21,8 +21,8 @@ export function TelemetryBar({
   onPause?: () => void;
   onStop?: () => void;
   paused?: boolean;
-  betaLabel?: string | null;
-  onBetaClick?: () => void;
+  statusLabel?: string | null;
+  onStatusClick?: () => void;
 }) {
   const scanning = telemetry.scanProgress != null && telemetry.scanProgress < 1;
   const percent = telemetry.scanProgress == null ? null : Math.round(telemetry.scanProgress * 100);
@@ -42,19 +42,19 @@ export function TelemetryBar({
       ) : null}
       <div className="flex items-center gap-4 overflow-hidden px-4 py-2 text-[11px] text-mute">
         <div className="flex shrink-0 items-center gap-1.5">
-          {betaLabel ? (
+          {statusLabel ? (
             <button
               type="button"
-              onClick={onBetaClick}
-              disabled={!onBetaClick}
+              onClick={onStatusClick}
+              disabled={!onStatusClick}
               className="rounded-full border border-line/80 bg-raised/60 px-2.5 py-0.5 text-[10px] font-medium tracking-wide text-mute hover:border-mute hover:text-foam disabled:cursor-default disabled:hover:border-line/80 disabled:hover:text-mute"
             >
-              {betaLabel}
+              {statusLabel}
             </button>
           ) : null}
           <button
             type="button"
-            onClick={() => void openBetaFeedback()}
+            onClick={() => void openSupport("Shelf feedback")}
             className="rounded-full px-2 py-0.5 text-[10px] text-mute/80 hover:text-foam"
           >
             Send Feedback

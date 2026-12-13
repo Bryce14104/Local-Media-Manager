@@ -251,6 +251,24 @@ pub fn export_travel_library(
 ) -> Result<TravelReport, super::ServiceError> {
     std::fs::create_dir_all(dest)?;
     let sqlite = dest.join("library.sqlite");
+    // Refuse to export into the folder that holds the library we have open —
+    // removing that file would unlink the live catalog.
+    let active = library.database_path();
+    let collides = match (std::fs::canonicalize(&sqlite), std::fs::canonicalize(&active)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => match (
+            std::fs::canonicalize(dest),
+            active.parent().and_then(|parent| std::fs::canonicalize(parent).ok()),
+        ) {
+            (Ok(a), Some(b)) => a == b,
+            _ => false,
+        },
+    };
+    if collides {
+        return Err(super::ServiceError::Io(std::io::Error::other(
+            "Choose a different folder — that one holds the library you currently have open.",
+        )));
+    }
     if sqlite.exists() {
         let _ = std::fs::remove_file(&sqlite);
     }
@@ -307,6 +325,14 @@ pub fn write_xmp(library: &Library, path: &str) -> Result<XmpReport, super::Serv
         });
     }
     let sidecar = PathBuf::from(format!("{}.xmp", disk.display()));
+    if sidecar.exists() {
+        // Never clobber a sidecar another app wrote (Lightroom, Capture One,
+        // darktable). Keep the original once as a .bak, then write ours.
+        let backup = PathBuf::from(format!("{}.bak", sidecar.display()));
+        if !backup.exists() {
+            std::fs::rename(&sidecar, &backup)?;
+        }
+    }
     let xml = xmp_document(&record);
     std::fs::write(&sidecar, xml)?;
     Ok(XmpReport {

@@ -73,8 +73,10 @@ export function Lightbox({
   const wheel = useRef({ at: 0, carry: 0 });
   const onNextRef = useRef(onNext);
   const onPrevRef = useRef(onPrev);
+  const onJumpRef = useRef(onJump);
   onNextRef.current = onNext;
   onPrevRef.current = onPrev;
+  onJumpRef.current = onJump;
   const [natural, setNatural] = useState<{ width: number; height: number } | null>(null);
   const [immersive, setImmersive] = useState(false);
   const [zoom, setZoom] = useState(1);
@@ -110,23 +112,27 @@ export function Lightbox({
     setPan({ x: 0, y: 0 });
   }, [item.id]);
 
+  // Stable key for the slideshow pool so the advance timer is not torn down on
+  // every parent render (Workspace passes a fresh array each time).
+  const poolKey = poolIds.join("|");
+
   useEffect(() => {
     if (!slideshow) return;
-    const ids = poolIds.length > 0 ? poolIds : [item.id];
+    const ids = poolKey ? poolKey.split("|") : [item.id];
 
     function advance() {
       if (slideshowSettings.shuffle && ids.length > 1) {
         const others = ids.filter((id) => id !== item.id);
         const pick = others[Math.floor(Math.random() * others.length)];
-        if (pick) onJump?.(pick);
+        if (pick) onJumpRef.current?.(pick);
         return;
       }
       if (index + 1 < count) {
-        onNext();
+        onNextRef.current?.();
         return;
       }
       if (slideshowSettings.loop && ids[0]) {
-        onJump?.(ids[0]);
+        onJumpRef.current?.(ids[0]);
         return;
       }
       setSlideshow(false);
@@ -142,7 +148,7 @@ export function Lightbox({
     }
     const timer = window.setTimeout(advance, slideshowSettings.intervalMs);
     return () => window.clearTimeout(timer);
-  }, [count, index, item.format, item.id, onJump, onNext, poolIds, slideshow, slideshowSettings]);
+  }, [count, index, item.format, item.id, poolKey, slideshow, slideshowSettings]);
 
   useEffect(() => {
     const sync = () => setImmersive(document.fullscreenElement === rootRef.current);

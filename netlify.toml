@@ -1,0 +1,17 @@
+# Static marketing site for Shelf.
+# Used only if the GitHub repo is connected to Netlify (Git-based deploys).
+# Drag-and-drop deploys of the `site/` folder ignore this file.
+[build]
+  publish = "site"
+  command = ""
+
+[[headers]]
+  for = "/assets/*"
+  [headers.values]
+    Cache-Control = "public, max-age=604800"
+
+[[headers]]
+  for = "/*"
+  [headers.values]
+    X-Content-Type-Options = "nosniff"
+    Referrer-Policy = "strict-origin-when-cross-origin"

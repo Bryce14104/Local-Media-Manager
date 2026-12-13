@@ -4,6 +4,7 @@ mod capture;
 mod catalog_control;
 mod clip;
 mod cull;
+mod entitlement;
 mod exif;
 mod library_ops;
 mod pool;
@@ -25,6 +26,9 @@ pub use thumbs::{
 };
 pub use vision::{recognize_library, search_embeddings, similar_to, warm_vision};
 pub use cull::score_library as score_cull;
+pub use entitlement::{
+    entitlement, license_activate, license_deactivate, license_validate, Entitlement,
+};
 
 use crate::db::{DbError, Library, NewMedia};
 use crate::models::{ExportReport, MediaRecord, ScanReport, VolumeRecord};

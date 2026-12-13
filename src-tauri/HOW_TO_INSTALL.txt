@@ -1,8 +1,12 @@
-Shelf — how to open this beta build
-====================================
+Shelf — how to open the app
+===========================
 
-Shelf is unsigned during the public beta. Your OS will warn you the first
-time you open it. That is expected. Follow the steps for your platform.
+Shelf is unsigned, so your OS will warn you the first time you open it.
+That is expected. Follow the steps for your platform.
+
+Shelf runs fully featured free for 14 days. After that, add a licence key
+from the Shelf site (Preferences → Licence) to keep importing. Browsing and
+exporting your library always work.
 
 
 macOS — pick the right build

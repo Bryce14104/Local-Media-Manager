@@ -52,9 +52,9 @@ import {
   rescanWatched,
   removeVolume,
 } from "../lib/api";
-import type { AlbumRecord, ConceptIndex, ImportPreview, MediaKind, MediaRecord, VolumeRecord, WatchedRoot } from "../lib/types";
+import type { AlbumRecord, ConceptIndex, Entitlement, ImportPreview, MediaKind, MediaRecord, VolumeRecord, WatchedRoot } from "../lib/types";
 import { AddMediaModal, Modal } from "../components/drawers/AddMediaModal";
-import { BetaExpiredModal } from "../components/drawers/BetaExpiredModal";
+import { UpgradeModal } from "../components/drawers/UpgradeModal";
 import { HelpModal } from "../components/drawers/HelpModal";
 import { BatchExportModal } from "../components/drawers/BatchExportModal";
 import { PlugDriveModal } from "../components/drawers/PlugDriveModal";
@@ -62,7 +62,15 @@ import { PreferencesModal } from "../components/drawers/PreferencesModal";
 import { InspectorPanel } from "../components/panels/InspectorPanel";
 import { TopBar } from "../components/shell/TopBar";
 import { TelemetryBar } from "../components/shell/TelemetryBar";
-import { getBetaStatus } from "../lib/beta";
+import {
+  activateKey,
+  entitlementLabel,
+  INITIAL_ENTITLEMENT,
+  isLocked,
+  readEntitlement,
+  refreshEntitlement,
+  releaseDevice,
+} from "../lib/license";
 import { ComparePane } from "../components/workspace/ComparePane";
 import { Lightbox } from "../components/workspace/Lightbox";
 import { DevelopStudio } from "../components/develop/DevelopStudio";
@@ -122,11 +130,33 @@ const INITIAL_TELEMETRY: Telemetry = {
   pipeline: null,
 };
 
+/** Cheap structural compare so the 2.5 s drive poll does not re-render the app. */
+function sameVolumes(a: VolumeRecord[], b: VolumeRecord[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let index = 0; index < a.length; index += 1) {
+    const left = a[index];
+    const right = b[index];
+    if (
+      left.fingerprint !== right.fingerprint ||
+      left.online !== right.online ||
+      left.mediaCount !== right.mediaCount ||
+      left.mediaBytes !== right.mediaBytes ||
+      left.label !== right.label ||
+      left.lastSeenAt !== right.lastSeenAt
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function Workspace() {
   const inputRef = useRef<HTMLInputElement>(null);
   const desktop = desktopBridgeAvailable();
-  const beta = useMemo(() => getBetaStatus(), []);
-  const [betaNoticeOpen, setBetaNoticeOpen] = useState(beta.expired);
+  const [entitlement, setEntitlement] = useState<Entitlement>(INITIAL_ENTITLEMENT);
+  const locked = isLocked(entitlement);
+  const [upgradeOpen, setUpgradeOpen] = useState(false);
   const [items, setItems] = useState<StudioItem[]>(() => (desktop ? [] : createCatalog()));
   const [query, setQuery] = useState("");
   const [aiSearch, setAiSearch] = useState(storedAiSearch);
@@ -187,6 +217,22 @@ export function Workspace() {
     void ffmpegStatus()
       .then(setFfmpegOk)
       .catch(() => setFfmpegOk(null));
+  }, []);
+
+  useEffect(() => {
+    if (!desktopBridgeAvailable()) return;
+    let cancel = false;
+    void readEntitlement().then((next) => {
+      if (cancel) return;
+      setEntitlement(next);
+      if (isLocked(next)) setUpgradeOpen(true);
+    });
+    void refreshEntitlement().then((next) => {
+      if (!cancel) setEntitlement(next);
+    });
+    return () => {
+      cancel = true;
+    };
   }, []);
   const [wantOriginal, setWantOriginal] = useState(false);
   const [conceptIndex, setConceptIndex] = useState<ConceptIndex | null>(null);
@@ -365,14 +411,31 @@ export function Workspace() {
     };
   }, []);
 
-  function blockIfBetaExpired(): boolean {
-    if (!beta.expired) return false;
-    setBetaNoticeOpen(true);
+  function blockIfLocked(): boolean {
+    if (!locked) return false;
+    setUpgradeOpen(true);
     return true;
   }
 
+  async function handleActivate(key: string) {
+    const next = await activateKey(key);
+    setEntitlement(next);
+    setUpgradeOpen(false);
+    if (next.mode === "licensed") setToast("Licence activated — thank you!");
+  }
+
+  async function handleDeactivate() {
+    const next = await releaseDevice();
+    setEntitlement(next);
+    setToast("This device has been released");
+  }
+
+  function reportError(error: unknown) {
+    setTelemetry((current) => ({ ...current, scanLabel: errorMessage(error) }));
+  }
+
   useEffect(() => {
-    if (!desktopBridgeAvailable() || !autoScanOnPlug || beta.expired) return;
+    if (!desktopBridgeAvailable() || !autoScanOnPlug || locked) return;
     let cancel = false;
     let previous: VolumeRecord[] | null = null;
 
@@ -380,7 +443,7 @@ export function Workspace() {
       if (cancel || autoScanBusy.current) return;
       const next = await listVolumes().catch(() => null);
       if (!next || cancel) return;
-      setVolumes(next);
+      setVolumes((current) => (sameVolumes(current, next) ? current : next));
       if (previous == null) {
         previous = next;
         return;
@@ -425,7 +488,7 @@ export function Workspace() {
       cancel = true;
       window.clearInterval(timer);
     };
-  }, [autoScanOnPlug, beta.expired]);
+  }, [autoScanOnPlug, locked]);
 
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
@@ -587,7 +650,7 @@ export function Workspace() {
   }
 
   function openAdd() {
-    if (blockIfBetaExpired()) return;
+    if (blockIfLocked()) return;
     setImportError(null);
     setImportMessage(null);
     setModal("add");
@@ -1213,7 +1276,7 @@ export function Workspace() {
   }
 
   async function browseFolders() {
-    if (blockIfBetaExpired()) return;
+    if (blockIfLocked()) return;
     setImportError(null);
     setImportMessage(null);
     try {
@@ -1241,7 +1304,7 @@ export function Workspace() {
   }
 
   async function copyThenIndex() {
-    if (blockIfBetaExpired()) return;
+    if (blockIfLocked()) return;
     if (!importPreview || !desktopBridgeAvailable()) return;
     try {
       const destination = await pickDirectory("Copy new files here");
@@ -1290,7 +1353,7 @@ export function Workspace() {
   }
 
   async function createLibrary() {
-    if (blockIfBetaExpired()) return;
+    if (blockIfLocked()) return;
     const folder = await pickDirectory("New library folder");
     if (!folder) return;
     await newLibrary(folder);
@@ -1316,7 +1379,7 @@ export function Workspace() {
   }
 
   async function ingestPaths(paths: string[]) {
-    if (blockIfBetaExpired()) return;
+    if (blockIfLocked()) return;
     const folderName = paths[0]?.split(/[/\\]/).filter(Boolean).pop() ?? "folder";
     setImportBusy(true);
     setImportError(null);
@@ -1366,7 +1429,7 @@ export function Workspace() {
   }
 
   async function ingestFiles(files: File[]) {
-    if (blockIfBetaExpired()) return;
+    if (blockIfLocked()) return;
     const token = (jobToken.current += 1);
     setImportBusy(true);
     setImportError(null);
@@ -1447,7 +1510,7 @@ export function Workspace() {
 
   function copyItemPath(item: StudioItem) {
     const path = item.sourcePath ?? `${item.folder}/${item.fileName}`;
-    void navigator.clipboard?.writeText(path);
+    void navigator.clipboard?.writeText(path)?.catch(() => undefined);
     setTelemetry((current) => ({ ...current, scanLabel: "Copied path" }));
   }
 
@@ -1593,7 +1656,7 @@ export function Workspace() {
         preset={preset}
         onPreset={applyPreset}
         onAdd={openAdd}
-        addDisabled={beta.expired}
+        addDisabled={locked}
         onPreferences={openPreferences}
         onHelp={() => setModal("help")}
         inputRef={inputRef}
@@ -1625,7 +1688,7 @@ export function Workspace() {
               )
             }
             onRescan={() => {
-              if (blockIfBetaExpired()) return;
+              if (blockIfLocked()) return;
               if (!desktopBridgeAvailable()) return;
               void rescanWatched()
                 .then(async (report) => {
@@ -1642,7 +1705,7 @@ export function Workspace() {
                 });
             }}
             onRescanVolume={(fingerprint) => {
-              if (blockIfBetaExpired()) return;
+              if (blockIfLocked()) return;
               if (!desktopBridgeAvailable()) return;
               void rescanWatched(fingerprint)
                 .then(async (report) => {
@@ -1659,7 +1722,7 @@ export function Workspace() {
                 });
             }}
             onAddFolder={() => void browseFolders()}
-            importsLocked={beta.expired}
+            importsLocked={locked}
             onRevealFolder={(path) => {
               if (!desktopBridgeAvailable()) return;
               void revealPath(path).catch((error) => setToast(errorMessage(error)));
@@ -1720,7 +1783,7 @@ export function Workspace() {
                     faces: item.faces.map((face) => (face.personId === personId ? { ...face, name } : face)),
                   })),
                 );
-              });
+              }).catch(reportError);
             }}
             onMergePeople={(keepId, dropId) => {
               const keep = numericSuffix(keepId, "person-");
@@ -1735,7 +1798,7 @@ export function Workspace() {
                     ),
                   })),
                 );
-              });
+              }).catch(reportError);
             }}
             onSplitFace={(faceId) => {
               const id = numericSuffix(faceId, "face-");
@@ -1749,7 +1812,7 @@ export function Workspace() {
                     ),
                   })),
                 );
-              });
+              }).catch(reportError);
             }}
           />
         ) : (
@@ -1819,7 +1882,7 @@ export function Workspace() {
             }
             onPerson={(personId, name) => setFilters((current) => upsertFilter(current, { kind: "person", personId, name }))}
             onWriteXmp={() => {
-              if (primary?.sourcePath) void writeXmp(primary.sourcePath).then((report) => setToast(report.wrote ? "Wrote XMP sidecar" : "Original is offline"));
+              if (primary?.sourcePath) void writeXmp(primary.sourcePath).then((report) => setToast(report.wrote ? "Wrote XMP sidecar" : "Original is offline")).catch(reportError);
             }}
           />
         ) : null}
@@ -1858,7 +1921,7 @@ export function Workspace() {
           }
             onPerson={(personId, name) => setFilters((current) => upsertFilter(current, { kind: "person", personId, name }))}
             onWriteXmp={() => {
-              if (primary?.sourcePath) void writeXmp(primary.sourcePath).then((report) => setToast(report.wrote ? "Wrote XMP sidecar" : "Original is offline"));
+              if (primary?.sourcePath) void writeXmp(primary.sourcePath).then((report) => setToast(report.wrote ? "Wrote XMP sidecar" : "Original is offline")).catch(reportError);
             }}
         />
       ) : null}
@@ -1896,8 +1959,8 @@ export function Workspace() {
         }}
         onPreferences={openPreferences}
         paused={catalogPaused}
-        betaLabel={beta.label}
-        onBetaClick={beta.expired ? () => setBetaNoticeOpen(true) : undefined}
+        statusLabel={entitlementLabel(entitlement)}
+        onStatusClick={locked ? () => setUpgradeOpen(true) : undefined}
         onPause={() => {
           const next = !catalogPaused;
           setCatalogPaused(next);
@@ -1960,7 +2023,7 @@ export function Workspace() {
           onSlideshow={changeSlideshow}
           autoScanOnPlug={autoScanOnPlug}
           onAutoScanOnPlug={(value) => {
-            if (value && blockIfBetaExpired()) return;
+            if (value && blockIfLocked()) return;
             changeAutoScanOnPlug(value);
           }}
           onRelink={() => void relinkFromFolder()}
@@ -1975,9 +2038,12 @@ export function Workspace() {
           onNewLibrary={() => void createLibrary()}
           onExportTravel={() => void exportTravel()}
           onRebuildPreviews={() => {
-            if (blockIfBetaExpired()) return;
-            void rebuildPreviews().then(() => setToast("Rebuilding previews"));
+            if (blockIfLocked()) return;
+            void rebuildPreviews().then(() => setToast("Rebuilding previews")).catch(reportError);
           }}
+          entitlement={entitlement}
+          onActivate={handleActivate}
+          onDeactivate={handleDeactivate}
         />
       ) : null}
       {confirmDelete ? (
@@ -2089,7 +2155,13 @@ export function Workspace() {
           }}
         />
       ) : null}
-      {betaNoticeOpen && beta.expired ? <BetaExpiredModal onClose={() => setBetaNoticeOpen(false)} /> : null}
+      {upgradeOpen ? (
+        <UpgradeModal
+          entitlement={entitlement}
+          onClose={() => setUpgradeOpen(false)}
+          onActivate={handleActivate}
+        />
+      ) : null}
     </div>
   );
 }

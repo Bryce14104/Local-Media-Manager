@@ -127,6 +127,40 @@ impl Library {
         Ok(())
     }
 
+    /// Read a value from the local `app_state` key/value store.
+    pub fn state_get(&self, key: &str) -> Result<Option<String>, DbError> {
+        let conn = self.lock()?;
+        Ok(conn
+            .query_row("SELECT value FROM app_state WHERE key = ?1", params![key], |row| {
+                row.get::<_, String>(0)
+            })
+            .optional()?)
+    }
+
+    /// Write a value into the local `app_state` key/value store.
+    pub fn state_set(&self, key: &str, value: &str) -> Result<(), DbError> {
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO app_state (key, value, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+            params![key, value, unix_now()],
+        )?;
+        Ok(())
+    }
+
+    /// Remove a key from the local `app_state` store.
+    pub fn state_clear(&self, key: &str) -> Result<(), DbError> {
+        let conn = self.lock()?;
+        conn.execute("DELETE FROM app_state WHERE key = ?1", params![key])?;
+        Ok(())
+    }
+
+    /// Number of rows in the catalog — doubles as the trial import counter.
+    pub fn media_count(&self) -> Result<i64, DbError> {
+        let conn = self.lock()?;
+        Ok(conn.query_row("SELECT COUNT(*) FROM media_files", [], |row| row.get(0))?)
+    }
+
     pub fn keep_media_ids(&self, ids: &[i64]) -> Result<usize, DbError> {
         if ids.is_empty() {
             return Ok(0);
@@ -354,6 +388,10 @@ fn upsert_media_sql(conn: &Connection, media: NewMedia<'_>) -> Result<(), DbErro
                 vision_at = CASE
                     WHEN media_files.content_hash IS NOT excluded.content_hash THEN NULL
                     ELSE media_files.vision_at
+                END,
+                thumbnail_path = CASE
+                    WHEN media_files.content_hash IS NOT excluded.content_hash THEN NULL
+                    ELSE media_files.thumbnail_path
                 END",
             params![
                 media.file_path,
@@ -735,6 +773,24 @@ impl Library {
             };
             let disk = crate::models::catalog_path(&record.file_path);
             if self.origin_refcount(disk)? <= 1 {
+                // Guard: only delete when the file on disk is still the one we
+                // indexed. If it was replaced, refuse rather than destroy the
+                // wrong file.
+                match std::fs::metadata(disk) {
+                    Ok(meta) => {
+                        if meta.len() as i64 != record.file_size {
+                            failed.push(format!(
+                                "{path}: changed on disk since it was indexed — not deleted"
+                            ));
+                            continue;
+                        }
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => {
+                        failed.push(format!("{path}: {error}"));
+                        continue;
+                    }
+                }
                 match std::fs::remove_file(disk) {
                     Ok(()) => {}
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}

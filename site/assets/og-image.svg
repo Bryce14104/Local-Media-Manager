@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 630" width="1200" height="630" role="img" aria-label="Shelf — local-first media library">
+  <defs>
+    <linearGradient id="glow" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2ee0c5" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#2ee0c5" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <rect width="1200" height="630" fill="#0f1115"/>
+  <circle cx="1040" cy="90" r="360" fill="url(#glow)"/>
+  <g transform="translate(96 92)">
+    <rect width="104" height="104" rx="24" fill="#171b22"/>
+    <rect x="19" y="72" width="66" height="10.5" rx="5.25" fill="#2ee0c5"/>
+    <rect x="26" y="28" width="24" height="44" rx="6" fill="#2ee0c5"/>
+    <rect x="58" y="41" width="20" height="31" rx="5" fill="none" stroke="#2ee0c5" stroke-width="5.5"/>
+  </g>
+  <text x="96" y="330" font-family="Outfit, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="132" font-weight="700" fill="#e7e9ee" letter-spacing="-3">Shelf</text>
+  <text x="99" y="404" font-family="Outfit, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="40" font-weight="400" fill="#8d95a6">Local-first media library</text>
+  <text x="99" y="470" font-family="Outfit, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="30" font-weight="400" fill="#2ee0c5">Offline AI search · RAW + video · Map · Nothing uploaded</text>
+</svg>

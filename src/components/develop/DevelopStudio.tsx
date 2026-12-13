@@ -134,6 +134,11 @@ export function DevelopStudio({
     }
   }, [compare, settings, tool]);
 
+  // Keep the newest paint() reachable from the load effect without making the
+  // load effect depend on it (otherwise every slider tick re-decodes the image).
+  const paintRef = useRef(paint);
+  paintRef.current = paint;
+
   useEffect(() => {
     if (!item.sourcePath || !desktopBridgeAvailable()) return;
     let cancel = false;
@@ -160,7 +165,7 @@ export function DevelopStudio({
       .then((image) => {
         if (cancel) return;
         imageRef.current = image;
-        paint();
+        paintRef.current();
       })
       .catch((error: Error) => {
         if (!cancel) setBusy(error.message || "Could not read this frame.");
@@ -168,7 +173,7 @@ export function DevelopStudio({
     return () => {
       cancel = true;
     };
-  }, [item.id, paint, sources]);
+  }, [item.id, sources]);
 
   useEffect(() => {
     paint();

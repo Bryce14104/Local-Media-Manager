@@ -557,3 +557,26 @@ pub fn write_bytes(path: String, bytes: Vec<u8>) -> Result<(), String> {
     }
     std::fs::write(file, bytes).map_err(|err| err.to_string())
 }
+
+#[tauri::command]
+pub fn entitlement(state: State<'_, Library>) -> Result<services::Entitlement, String> {
+    Ok(services::entitlement(&state))
+}
+
+#[tauri::command]
+pub fn license_activate(
+    key: String,
+    state: State<'_, Library>,
+) -> Result<services::Entitlement, String> {
+    services::license_activate(&state, &key)
+}
+
+#[tauri::command]
+pub fn license_validate(state: State<'_, Library>) -> Result<services::Entitlement, String> {
+    services::license_validate(&state)
+}
+
+#[tauri::command]
+pub fn license_deactivate(state: State<'_, Library>) -> Result<services::Entitlement, String> {
+    services::license_deactivate(&state)
+}

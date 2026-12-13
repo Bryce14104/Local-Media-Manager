@@ -344,7 +344,7 @@ function Action({
       type="button"
       aria-pressed={pressed}
       aria-disabled={locked || undefined}
-      title={locked ? "Beta ended — imports are locked" : undefined}
+      title={locked ? "Trial ended — imports are locked" : undefined}
       onClick={onClick}
       className={`rounded-full border px-3 py-1.5 text-xs ${
         locked ? "border-line text-mute opacity-50" : pressed ? "border-teal text-teal" : "border-line text-foam hover:border-mute"
@@ -368,7 +368,7 @@ function MenuRow({
     <button
       type="button"
       aria-disabled={locked || undefined}
-      title={locked ? "Beta ended — imports are locked" : undefined}
+      title={locked ? "Trial ended — imports are locked" : undefined}
       onClick={onClick}
       className={`block w-full rounded-lg px-2 py-1.5 text-left text-sm hover:bg-raised ${
         locked ? "text-mute opacity-50" : ""

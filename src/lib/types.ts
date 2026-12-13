@@ -170,3 +170,19 @@ export type ConceptIndex = {
   clusters: ConceptCluster[];
   captions: MediaCaption[];
 };
+
+/** Trial + licence state reported by the Rust backend. */
+export type Entitlement = {
+  mode: "licensed" | "trial" | "expired";
+  trial_days_left: number;
+  trial_days_total: number;
+  trial_imports_left: number;
+  trial_imports_total: number;
+  license_key_masked: string | null;
+  device_label: string | null;
+  activations_used: number | null;
+  activations_limit: number | null;
+  can_deactivate: boolean;
+  offline: boolean;
+  message: string | null;
+};

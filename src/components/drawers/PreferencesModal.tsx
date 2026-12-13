@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { formatBytes } from "../../lib/format";
+import type { Entitlement } from "../../lib/types";
 import { formatLatitude, formatLongitude } from "../../studio/geo";
 import { TILE_ATTRIBUTION, TILE_BUDGET, cacheRegion, clearAllRegions, clearRegion, planRegion } from "../../studio/mapLibrary";
 import { ZOOM_STEPS, type MapZoom } from "../../studio/mapRegions";
@@ -13,6 +14,7 @@ const GROUPS = [
   { id: "library", label: "Library" },
   { id: "playback", label: "Playback" },
   { id: "map", label: "Map" },
+  { id: "licence", label: "Licence" },
 ] as const;
 
 type PrefGroup = (typeof GROUPS)[number]["id"];
@@ -36,6 +38,9 @@ export function PreferencesModal({
   onNewLibrary,
   onExportTravel,
   onRebuildPreviews,
+  entitlement,
+  onActivate,
+  onDeactivate,
 }: {
   onClose: () => void;
   maxZoom: MapZoom;
@@ -55,6 +60,9 @@ export function PreferencesModal({
   onNewLibrary?: () => void;
   onExportTravel?: () => void;
   onRebuildPreviews?: () => void;
+  entitlement?: Entitlement;
+  onActivate?: (key: string) => Promise<void>;
+  onDeactivate?: () => Promise<void>;
 }) {
   const [group, setGroup] = useState<PrefGroup>("library");
   const library = useMapLibrary();
@@ -273,6 +281,9 @@ export function PreferencesModal({
             </div>
           </PrefCard>
         ) : null}
+        {group === "licence" ? (
+          <LicencePanel entitlement={entitlement} onActivate={onActivate} onDeactivate={onDeactivate} />
+        ) : null}
       </div>
 
       <div className="mt-4 flex justify-end">
@@ -378,6 +389,138 @@ function AliasEditor({
       >
         Add alias
       </button>
+    </div>
+  );
+}
+
+function LicencePanel({
+  entitlement,
+  onActivate,
+  onDeactivate,
+}: {
+  entitlement?: Entitlement;
+  onActivate?: (key: string) => Promise<void>;
+  onDeactivate?: () => Promise<void>;
+}) {
+  const [key, setKey] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  if (!entitlement) {
+    return (
+      <PrefCard title="Licence" hint="Licensing is available in the desktop app.">
+        <p className="text-sm text-mute">Run the desktop build to manage your licence.</p>
+      </PrefCard>
+    );
+  }
+
+  const licensed = entitlement.mode === "licensed";
+
+  async function activate() {
+    const trimmed = key.trim();
+    if (!trimmed || busy || !onActivate) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await onActivate(trimmed);
+      setKey("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function deactivate() {
+    if (!onDeactivate || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await onDeactivate();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="space-y-3">
+      <PrefCard
+        title={licensed ? "Licensed" : entitlement.mode === "trial" ? "Free trial" : "Trial ended"}
+        hint={
+          licensed
+            ? "Thanks for supporting Shelf. Your key is stored on this machine only."
+            : "Shelf is fully featured during the trial. When it ends you can still browse and export — importing needs a key."
+        }
+      >
+        {licensed ? (
+          <div className="space-y-1 text-sm">
+            <p>
+              <span className="text-mute">Key</span> · {entitlement.license_key_masked ?? "—"}
+            </p>
+            <p>
+              <span className="text-mute">Device</span> · {entitlement.device_label ?? "this device"}
+            </p>
+            {entitlement.activations_limit != null ? (
+              <p>
+                <span className="text-mute">Seats</span> · {entitlement.activations_used ?? "?"} of{" "}
+                {entitlement.activations_limit}
+              </p>
+            ) : null}
+          </div>
+        ) : (
+          <div className="space-y-1 text-sm">
+            <p>
+              <span className="text-mute">Days left</span> · {entitlement.trial_days_left} of{" "}
+              {entitlement.trial_days_total}
+            </p>
+            <p>
+              <span className="text-mute">Imports left</span> · {entitlement.trial_imports_left} of{" "}
+              {entitlement.trial_imports_total}
+            </p>
+          </div>
+        )}
+      </PrefCard>
+
+      {licensed ? (
+        <PrefCard title="This device" hint="Freeing this device lets you activate Shelf on another machine.">
+          <button
+            type="button"
+            onClick={() => void deactivate()}
+            disabled={busy || !entitlement.can_deactivate}
+            className="rounded-full border border-line px-3 py-1.5 text-xs text-foam hover:border-mute disabled:opacity-40"
+          >
+            {busy ? "Working…" : "Deactivate this device"}
+          </button>
+        </PrefCard>
+      ) : (
+        <PrefCard title="Enter a licence key" hint="Buy from the Shelf site, then paste the key Polar emailed you.">
+          <div className="flex gap-2">
+            <input
+              value={key}
+              onChange={(event) => setKey(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") void activate();
+              }}
+              placeholder="SHELF-XXXX-XXXX-XXXX"
+              spellCheck={false}
+              autoComplete="off"
+              className="min-w-0 flex-1 rounded-lg border border-line bg-studio px-3 py-2 text-sm outline-none focus:border-teal"
+            />
+            <button
+              type="button"
+              onClick={() => void activate()}
+              disabled={busy || !key.trim()}
+              className="rounded-full bg-teal px-4 py-2 text-sm font-medium text-teal-ink disabled:opacity-40"
+            >
+              {busy ? "Activating…" : "Activate"}
+            </button>
+          </div>
+        </PrefCard>
+      )}
+
+      {error ? <p className="text-sm text-danger">{error}</p> : null}
     </div>
   );
 }

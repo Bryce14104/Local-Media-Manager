@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" role="img" aria-label="Shelf">
+  <rect width="32" height="32" rx="7" fill="#0f1115"/>
+  <rect x="6" y="22.2" width="20" height="3.2" rx="1.6" fill="#2ee0c5"/>
+  <rect x="8" y="8.6" width="7.4" height="13.6" rx="1.8" fill="#2ee0c5"/>
+  <rect x="17.7" y="12.6" width="6.3" height="9.6" rx="1.6" fill="none" stroke="#2ee0c5" stroke-width="1.7"/>
+</svg>

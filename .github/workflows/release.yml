@@ -101,7 +101,12 @@ jobs:
           tagName: ${{ github.ref_name }}
           releaseName: Shelf ${{ github.ref_name }}
           releaseBody: |
-            Shelf is an **unsigned beta**. Your OS will warn you the first time you open it — that is expected.
+            Shelf is a **local-first** media library — your photos and videos stay on your machine.
+
+            ### Get started
+            1. Download the build for your computer below.
+            2. It runs fully featured free for **14 days** — no account needed.
+            3. After that, add a licence key from https://shelf-media.netlify.app/#pricing to keep importing.
 
             ### macOS downloads
             - **Apple Silicon (M1 / M2 / M3 / M4):** use the `aarch64` / `apple-silicon` asset.
@@ -128,8 +133,9 @@ jobs:
             ./Shelf*.AppImage
             ```
 
-            ### Feedback
-            https://tally.so/r/9N76BG
+            ### Links
+            - Site &amp; pricing: https://shelf-media.netlify.app
+            - Support: shelf.brycehill@hotmail.com
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}
