@@ -141,6 +141,11 @@ pub fn run() {
             commands::check_for_update,
             commands::get_settings,
             commands::set_settings,
+            commands::backup_status,
+            commands::set_backup_destination,
+            commands::save_backup_rule,
+            commands::remove_backup_rule,
+            commands::run_backup,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Shelf");

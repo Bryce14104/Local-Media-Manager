@@ -58,9 +58,31 @@ pub enum DbError {
     Poisoned,
 }
 
-struct LibraryInner {
+pub struct LibraryInner {
     conn: Mutex<Connection>,
     path: Mutex<PathBuf>,
+}
+
+/// A configured backup source.
+pub struct BackupRuleRow {
+    pub id: i64,
+    pub source_fingerprint: String,
+    pub source_label: Option<String>,
+    pub enabled: bool,
+    pub last_run_at: Option<i64>,
+}
+
+/// One backup run's outcome.
+pub struct BackupRunRow {
+    pub id: i64,
+    pub started_at: i64,
+    pub finished_at: Option<i64>,
+    pub state: String,
+    pub copied: i64,
+    pub skipped: i64,
+    pub failed: i64,
+    pub bytes: i64,
+    pub message: Option<String>,
 }
 
 /// Open SQLite file for one Shelf library.
@@ -159,6 +181,139 @@ impl Library {
     pub fn media_count(&self) -> Result<i64, DbError> {
         let conn = self.lock()?;
         Ok(conn.query_row("SELECT COUNT(*) FROM media_files", [], |row| row.get(0))?)
+    }
+
+    // ---- backup ----
+
+    pub fn backup_rules(&self) -> Result<Vec<BackupRuleRow>, DbError> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, source_fingerprint, source_label, enabled, last_run_at
+             FROM backup_rules ORDER BY id",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(BackupRuleRow {
+                id: row.get(0)?,
+                source_fingerprint: row.get(1)?,
+                source_label: row.get(2)?,
+                enabled: row.get::<_, i64>(3)? != 0,
+                last_run_at: row.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn upsert_backup_rule(&self, fingerprint: &str, label: &str, enabled: bool) -> Result<(), DbError> {
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO backup_rules (source_fingerprint, source_label, enabled, created_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(source_fingerprint) DO UPDATE SET
+                source_label = excluded.source_label,
+                enabled = excluded.enabled",
+            params![fingerprint, label, enabled as i64, unix_now()],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_backup_rule(&self, fingerprint: &str) -> Result<(), DbError> {
+        let conn = self.lock()?;
+        conn.execute("DELETE FROM backup_rules WHERE source_fingerprint = ?1", params![fingerprint])?;
+        Ok(())
+    }
+
+    pub fn touch_backup_rule(&self, rule_id: i64) -> Result<(), DbError> {
+        let conn = self.lock()?;
+        conn.execute("UPDATE backup_rules SET last_run_at = ?2 WHERE id = ?1", params![rule_id, unix_now()])?;
+        Ok(())
+    }
+
+    /// (size, modified_at, target_path) for a ledger entry, if any.
+    pub fn backup_file(&self, rule_id: i64, relative: &str) -> Result<Option<(i64, i64, String)>, DbError> {
+        let conn = self.lock()?;
+        Ok(conn
+            .query_row(
+                "SELECT size, modified_at, target_path FROM backup_files
+                 WHERE rule_id = ?1 AND source_relative_path = ?2",
+                params![rule_id, relative],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?)
+    }
+
+    pub fn put_backup_file(
+        &self,
+        rule_id: i64,
+        relative: &str,
+        target: &str,
+        size: i64,
+        modified_at: i64,
+    ) -> Result<(), DbError> {
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO backup_files (rule_id, source_relative_path, target_path, size, modified_at, copied_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(rule_id, source_relative_path) DO UPDATE SET
+                target_path = excluded.target_path,
+                size = excluded.size,
+                modified_at = excluded.modified_at,
+                copied_at = excluded.copied_at",
+            params![rule_id, relative, target, size, modified_at, unix_now()],
+        )?;
+        Ok(())
+    }
+
+    pub fn start_backup_run(&self, rule_id: i64) -> Result<i64, DbError> {
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO backup_runs (rule_id, started_at, state) VALUES (?1, ?2, 'running')",
+            params![rule_id, unix_now()],
+        )?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn finish_backup_run(
+        &self,
+        run_id: i64,
+        state: &str,
+        copied: i64,
+        skipped: i64,
+        failed: i64,
+        bytes: i64,
+        message: Option<&str>,
+    ) -> Result<(), DbError> {
+        let conn = self.lock()?;
+        conn.execute(
+            "UPDATE backup_runs SET finished_at = ?2, state = ?3, copied = ?4, skipped = ?5,
+                failed = ?6, bytes = ?7, message = ?8 WHERE id = ?1",
+            params![run_id, unix_now(), state, copied, skipped, failed, bytes, message],
+        )?;
+        Ok(())
+    }
+
+    pub fn last_backup_run(&self) -> Result<Option<BackupRunRow>, DbError> {
+        let conn = self.lock()?;
+        Ok(conn
+            .query_row(
+                "SELECT id, started_at, finished_at, state, copied, skipped, failed, bytes, message
+                 FROM backup_runs ORDER BY id DESC LIMIT 1",
+                [],
+                |row| {
+                    Ok(BackupRunRow {
+                        id: row.get(0)?,
+                        started_at: row.get(1)?,
+                        finished_at: row.get(2)?,
+                        state: row.get(3)?,
+                        copied: row.get(4)?,
+                        skipped: row.get(5)?,
+                        failed: row.get(6)?,
+                        bytes: row.get(7)?,
+                        message: row.get(8)?,
+                    })
+                },
+            )
+            .optional()?)
     }
 
     pub fn keep_media_ids(&self, ids: &[i64]) -> Result<usize, DbError> {

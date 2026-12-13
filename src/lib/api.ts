@@ -2,6 +2,8 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import type {
   AlbumRecord,
+  BackupReport,
+  BackupStatus,
   ConceptIndex,
   Entitlement,
   ExportReport,
@@ -391,4 +393,29 @@ export async function getSettings(): Promise<Settings> {
 export async function saveSettings(settings: Settings): Promise<Settings> {
   assertBridge();
   return invoke<Settings>("set_settings", { settings });
+}
+
+export async function backupStatus(): Promise<BackupStatus> {
+  assertBridge();
+  return invoke<BackupStatus>("backup_status");
+}
+
+export async function setBackupDestination(destination: string): Promise<void> {
+  assertBridge();
+  return invoke("set_backup_destination", { destination });
+}
+
+export async function saveBackupRule(fingerprint: string, label: string, enabled: boolean): Promise<void> {
+  assertBridge();
+  return invoke("save_backup_rule", { fingerprint, label, enabled });
+}
+
+export async function removeBackupRule(fingerprint: string): Promise<void> {
+  assertBridge();
+  return invoke("remove_backup_rule", { fingerprint });
+}
+
+export async function runBackup(fingerprint: string): Promise<BackupReport> {
+  assertBridge();
+  return invoke<BackupReport>("run_backup", { fingerprint });
 }

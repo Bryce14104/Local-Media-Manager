@@ -604,3 +604,49 @@ pub fn set_settings(
 ) -> Result<services::Settings, String> {
     services::save_settings(&state, settings)
 }
+
+#[tauri::command]
+pub fn backup_status(state: State<'_, Library>) -> Result<services::BackupStatus, String> {
+    Ok(services::backup_status(&state))
+}
+
+#[tauri::command]
+pub fn set_backup_destination(destination: String, state: State<'_, Library>) -> Result<(), String> {
+    services::set_backup_destination(&state, &destination)
+}
+
+#[tauri::command]
+pub fn save_backup_rule(
+    fingerprint: String,
+    label: String,
+    enabled: bool,
+    state: State<'_, Library>,
+) -> Result<(), String> {
+    state
+        .upsert_backup_rule(&fingerprint, &label, enabled)
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub fn remove_backup_rule(fingerprint: String, state: State<'_, Library>) -> Result<(), String> {
+    state
+        .delete_backup_rule(&fingerprint)
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub async fn run_backup(
+    fingerprint: String,
+    state: State<'_, Library>,
+    app: AppHandle,
+) -> Result<services::BackupReport, String> {
+    let library = Library::clone(&*state);
+    let progress_app = app.clone();
+    async_runtime::spawn_blocking(move || {
+        services::run_backup(&library, &fingerprint, |done, total, label| {
+            emit_progress(&progress_app, "backup", done, total, label);
+        })
+    })
+    .await
+    .map_err(|err| err.to_string())?
+}

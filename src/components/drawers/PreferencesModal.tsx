@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { formatBytes } from "../../lib/format";
+import { formatBytes, formatTimestamp } from "../../lib/format";
 import { openExternal, SHELF_PRICING_URL, SHELF_SITE } from "../../lib/license";
 import {
   PREVIEW_PRESETS,
@@ -9,7 +9,7 @@ import {
   powerPresetId,
   previewPresetId,
 } from "../../lib/settings";
-import type { Entitlement, Settings } from "../../lib/types";
+import type { BackupStatus, Entitlement, Settings, VolumeRecord } from "../../lib/types";
 import { formatLatitude, formatLongitude } from "../../studio/geo";
 import { TILE_ATTRIBUTION, TILE_BUDGET, cacheRegion, clearAllRegions, clearRegion, planRegion } from "../../studio/mapLibrary";
 import { ZOOM_STEPS, type MapZoom } from "../../studio/mapRegions";
@@ -23,6 +23,7 @@ const GROUPS = [
   { id: "library", label: "Library" },
   { id: "playback", label: "Playback" },
   { id: "map", label: "Map" },
+  { id: "backup", label: "Backup" },
   { id: "processing", label: "Processing" },
   { id: "licence", label: "Licence" },
 ] as const;
@@ -54,6 +55,11 @@ export function PreferencesModal({
   initialGroup = "library",
   settings,
   onSettings,
+  backup,
+  volumes,
+  onChooseBackupDestination,
+  onToggleBackupRule,
+  onRunBackup,
 }: {
   onClose: () => void;
   maxZoom: MapZoom;
@@ -79,6 +85,11 @@ export function PreferencesModal({
   initialGroup?: PrefGroup;
   settings?: Settings;
   onSettings?: (next: Settings) => void;
+  backup?: BackupStatus;
+  volumes?: VolumeRecord[];
+  onChooseBackupDestination?: () => void;
+  onToggleBackupRule?: (fingerprint: string, label: string, enabled: boolean) => void;
+  onRunBackup?: (fingerprint: string) => void;
 }) {
   const [group, setGroup] = useState<PrefGroup>(initialGroup);
   const library = useMapLibrary();
@@ -302,6 +313,15 @@ export function PreferencesModal({
         ) : null}
         {group === "processing" ? (
           <ProcessingPanel settings={settings} onSettings={onSettings} onRebuildPreviews={onRebuildPreviews} />
+        ) : null}
+        {group === "backup" ? (
+          <BackupPanel
+            backup={backup}
+            volumes={volumes}
+            onChooseDestination={onChooseBackupDestination}
+            onToggleRule={onToggleBackupRule}
+            onRun={onRunBackup}
+          />
         ) : null}
       </div>
 
@@ -683,6 +703,107 @@ function ProcessingPanel({
           {settings.vision_threads == null ? "auto threads" : `${settings.vision_threads} threads`}
         </p>
       </PrefCard>
+    </div>
+  );
+}
+
+function BackupPanel({
+  backup,
+  volumes,
+  onChooseDestination,
+  onToggleRule,
+  onRun,
+}: {
+  backup?: BackupStatus;
+  volumes?: VolumeRecord[];
+  onChooseDestination?: () => void;
+  onToggleRule?: (fingerprint: string, label: string, enabled: boolean) => void;
+  onRun?: (fingerprint: string) => void;
+}) {
+  if (!backup) {
+    return (
+      <PrefCard title="Backup" hint="Available in the desktop app.">
+        <p className="text-sm text-mute">Run the desktop build to set up backups.</p>
+      </PrefCard>
+    );
+  }
+
+  const last = backup.last_run;
+  return (
+    <div className="space-y-3">
+      <PrefCard title="Destination" hint="Every enabled drive copies its new files here.">
+        <div className="flex flex-wrap items-center gap-2">
+          <p className="min-w-0 flex-1 truncate text-sm">{backup.destination ?? "No destination chosen yet."}</p>
+          <button
+            type="button"
+            onClick={onChooseDestination}
+            className="rounded-full border border-line px-3 py-1.5 text-xs text-foam hover:border-teal"
+          >
+            {backup.destination ? "Change folder" : "Choose folder"}
+          </button>
+        </div>
+      </PrefCard>
+
+      <PrefCard
+        title="Drives to back up"
+        hint="Tick a drive to copy it to the destination whenever it is plugged in."
+      >
+        {volumes && volumes.length > 0 ? (
+          <ul className="space-y-2.5">
+            {volumes.map((volume) => {
+              const rule = backup.rules.find((entry) => entry.source_fingerprint === volume.fingerprint);
+              const enabled = rule?.enabled ?? false;
+              return (
+                <li key={volume.fingerprint} className="flex items-center justify-between gap-3 text-sm">
+                  <span className="min-w-0">
+                    <span className="block truncate">{volume.label}</span>
+                    <span className="text-xs text-mute">
+                      {volume.online ? "Connected" : "Not connected"} · {volume.mediaCount} files
+                    </span>
+                  </span>
+                  <span className="flex shrink-0 items-center gap-2">
+                    {enabled ? (
+                      <button
+                        type="button"
+                        onClick={() => onRun?.(volume.fingerprint)}
+                        disabled={!volume.online}
+                        className="rounded-full border border-line px-3 py-1 text-xs text-mute hover:text-teal disabled:opacity-40"
+                      >
+                        Back up now
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={enabled}
+                      aria-label={`Back up ${volume.label}`}
+                      onClick={() => onToggleRule?.(volume.fingerprint, volume.label, !enabled)}
+                      className={`h-5 w-9 shrink-0 rounded-full border ${enabled ? "border-teal bg-teal/40" : "border-line bg-studio"}`}
+                    >
+                      <span
+                        className={`block h-4 w-4 rounded-full bg-foam transition ${enabled ? "translate-x-4" : "translate-x-0.5"}`}
+                      />
+                    </button>
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        ) : (
+          <p className="text-sm text-mute">No drives yet. Add media from a drive first.</p>
+        )}
+      </PrefCard>
+
+      {last ? (
+        <PrefCard title="Last backup" hint="The most recent run across all drives.">
+          <p className="text-sm">
+            {last.copied} copied · {last.skipped} already there
+            {last.failed ? ` · ${last.failed} failed` : ""} · {formatBytes(last.bytes)}
+          </p>
+          <p className="mt-0.5 text-xs text-mute">{formatTimestamp(last.started_at)}</p>
+          {last.message ? <p className="mt-1 text-xs text-danger">{last.message}</p> : null}
+        </PrefCard>
+      ) : null}
     </div>
   );
 }

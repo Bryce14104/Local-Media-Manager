@@ -33,6 +33,11 @@ import {
   ffmpegStatus,
   getSettings,
   saveSettings,
+  backupStatus,
+  saveBackupRule,
+  removeBackupRule,
+  runBackup,
+  setBackupDestination,
   mergePeople,
   splitFace,
   removeFromLibrary,
@@ -54,7 +59,7 @@ import {
   rescanWatched,
   removeVolume,
 } from "../lib/api";
-import type { AlbumRecord, ConceptIndex, Entitlement, ImportPreview, MediaKind, MediaRecord, Settings, VolumeRecord, WatchedRoot } from "../lib/types";
+import type { AlbumRecord, BackupStatus, ConceptIndex, Entitlement, ImportPreview, MediaKind, MediaRecord, Settings, VolumeRecord, WatchedRoot } from "../lib/types";
 import { AddMediaModal, Modal } from "../components/drawers/AddMediaModal";
 import { UpgradeModal } from "../components/drawers/UpgradeModal";
 import { HelpModal } from "../components/drawers/HelpModal";
@@ -162,6 +167,7 @@ export function Workspace() {
   const [upgradeOpen, setUpgradeOpen] = useState(false);
   const [prefGroup, setPrefGroup] = useState<PrefGroup>("library");
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
+  const [backup, setBackup] = useState<BackupStatus | null>(null);
   const [items, setItems] = useState<StudioItem[]>(() => (desktop ? [] : createCatalog()));
   const [query, setQuery] = useState("");
   const [aiSearch, setAiSearch] = useState(storedAiSearch);
@@ -253,12 +259,70 @@ export function Workspace() {
     };
   }, []);
 
+  useEffect(() => {
+    if (!desktopBridgeAvailable()) return;
+    let cancel = false;
+    void backupStatus()
+      .then((next) => {
+        if (!cancel) setBackup(next);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancel = true;
+    };
+  }, []);
+
   function changeSettings(next: Settings) {
     setSettings(next);
     if (!desktopBridgeAvailable()) return;
     void saveSettings(next)
       .then(setSettings)
       .catch(reportError);
+  }
+
+  function refreshBackup() {
+    if (!desktopBridgeAvailable()) return;
+    void backupStatus()
+      .then(setBackup)
+      .catch(() => undefined);
+  }
+
+  async function chooseBackupDestination() {
+    const path = await pickDirectory().catch(() => null);
+    if (!path) return;
+    try {
+      await setBackupDestination(path);
+      refreshBackup();
+    } catch (error) {
+      reportError(error);
+    }
+  }
+
+  async function toggleBackupRule(fingerprint: string, label: string, enabled: boolean) {
+    try {
+      if (enabled) await saveBackupRule(fingerprint, label, true);
+      else await removeBackupRule(fingerprint);
+      refreshBackup();
+    } catch (error) {
+      reportError(error);
+    }
+  }
+
+  async function runBackupNow(fingerprint: string) {
+    try {
+      setToast("Backing up…");
+      const report = await runBackup(fingerprint);
+      setToast(
+        report.copied > 0
+          ? `Backed up ${report.copied} files${report.failed ? ` · ${report.failed} failed` : ""}`
+          : report.failed
+            ? `Backup failed on ${report.failed} files`
+            : "Backup up to date",
+      );
+      refreshBackup();
+    } catch (error) {
+      reportError(error);
+    }
   }
   const [wantOriginal, setWantOriginal] = useState(false);
   const [conceptIndex, setConceptIndex] = useState<ConceptIndex | null>(null);
@@ -506,6 +570,16 @@ export function Workspace() {
             ...current,
             scanLabel: line,
           }));
+          // Back up this drive if a rule is enabled for it.
+          void runBackup(volume.fingerprint)
+            .then((backupReport) => {
+              if (cancel) return;
+              if (backupReport.copied > 0) {
+                setToast(`Backed up ${backupReport.copied} files from ${volume.label}`);
+              }
+              refreshBackup();
+            })
+            .catch(() => undefined);
         }
       } catch (error) {
         setTelemetry((current) => ({ ...current, scanLabel: errorMessage(error) }));
@@ -2112,6 +2186,11 @@ export function Workspace() {
           initialGroup={prefGroup}
           settings={settings}
           onSettings={changeSettings}
+          backup={backup ?? undefined}
+          volumes={volumes}
+          onChooseBackupDestination={() => void chooseBackupDestination()}
+          onToggleBackupRule={(fingerprint, label, enabled) => void toggleBackupRule(fingerprint, label, enabled)}
+          onRunBackup={(fingerprint) => void runBackupNow(fingerprint)}
         />
       ) : null}
       {confirmDelete ? (

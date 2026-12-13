@@ -328,7 +328,9 @@ export function duplicateIds(items: StudioItem[]): string[] {
 /** Catalog rows that hold the same content as `item` (copies on other drives). */
 export function otherCopies(items: StudioItem[], item: StudioItem): StudioItem[] {
   if (!item.hash) return [];
-  return items.filter((entry) => entry.id !== item.id && entry.hash === item.hash);
+  return items.filter(
+    (entry) => entry.id !== item.id && !entry.virtualCopy && entry.hash === item.hash,
+  );
 }
 
 export function nextFlag(flag: FlagStatus): FlagStatus {

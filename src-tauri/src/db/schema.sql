@@ -18,6 +18,41 @@ CREATE TABLE IF NOT EXISTS app_state (
     updated_at INTEGER NOT NULL
 );
 
+-- One row per source volume that should be copied to the backup destination.
+CREATE TABLE IF NOT EXISTS backup_rules (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    source_fingerprint TEXT NOT NULL UNIQUE,
+    source_label       TEXT,
+    enabled            INTEGER NOT NULL DEFAULT 1,
+    created_at         INTEGER NOT NULL,
+    last_run_at        INTEGER
+);
+
+-- History of backup runs, newest first when queried.
+CREATE TABLE IF NOT EXISTS backup_runs (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    rule_id     INTEGER REFERENCES backup_rules(id) ON DELETE CASCADE,
+    started_at  INTEGER NOT NULL,
+    finished_at INTEGER,
+    state       TEXT NOT NULL,
+    copied      INTEGER NOT NULL DEFAULT 0,
+    skipped     INTEGER NOT NULL DEFAULT 0,
+    failed      INTEGER NOT NULL DEFAULT 0,
+    bytes       INTEGER NOT NULL DEFAULT 0,
+    message     TEXT
+);
+
+-- Per-file ledger so re-runs only copy what is new or changed.
+CREATE TABLE IF NOT EXISTS backup_files (
+    rule_id              INTEGER NOT NULL REFERENCES backup_rules(id) ON DELETE CASCADE,
+    source_relative_path TEXT NOT NULL,
+    target_path          TEXT NOT NULL,
+    size                 INTEGER NOT NULL,
+    modified_at          INTEGER NOT NULL,
+    copied_at            INTEGER NOT NULL,
+    PRIMARY KEY (rule_id, source_relative_path)
+);
+
 CREATE TABLE IF NOT EXISTS volumes (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     fingerprint TEXT NOT NULL UNIQUE,

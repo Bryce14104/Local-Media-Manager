@@ -1,5 +1,6 @@
 //! File-system scanning and EXIF reading, then a write into the local catalog.
 
+mod backup;
 mod capture;
 mod catalog_control;
 mod clip;
@@ -32,6 +33,10 @@ pub use entitlement::{
 };
 pub use update::{check as check_for_update, UpdateCheck};
 pub use settings::{apply as apply_settings, load as load_settings, save as save_settings, Settings};
+pub use backup::{
+    run_backup, set_destination as set_backup_destination, status as backup_status, BackupReport,
+    BackupStatus,
+};
 
 use crate::db::{DbError, Library, NewMedia};
 use crate::models::{ExportReport, MediaRecord, ScanReport, VolumeRecord};

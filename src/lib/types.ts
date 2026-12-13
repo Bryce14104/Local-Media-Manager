@@ -204,3 +204,36 @@ export type Settings = {
   preview_jpeg_quality: number;
   vision_threads: number | null;
 };
+
+export type BackupRule = {
+  source_fingerprint: string;
+  source_label: string | null;
+  enabled: boolean;
+  last_run_at: number | null;
+  online: boolean;
+};
+
+export type BackupRun = {
+  started_at: number;
+  finished_at: number | null;
+  state: string;
+  copied: number;
+  skipped: number;
+  failed: number;
+  bytes: number;
+  message: string | null;
+};
+
+export type BackupStatus = {
+  destination: string | null;
+  rules: BackupRule[];
+  last_run: BackupRun | null;
+};
+
+export type BackupReport = {
+  copied: number;
+  skipped: number;
+  failed: number;
+  bytes: number;
+  errors: string[];
+};
