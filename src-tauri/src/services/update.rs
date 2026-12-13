@@ -75,7 +75,9 @@ pub fn check() -> Result<UpdateCheck, String> {
     if latest.is_empty() {
         return Err("GitHub did not return a release tag.".into());
     }
-    let update_available = version_gt(&latest, CURRENT);
+    // Never offer a pre-release as an update.
+    let prerelease = value.get("prerelease").and_then(|v| v.as_bool()).unwrap_or(false);
+    let update_available = !prerelease && version_gt(&latest, CURRENT);
 
     Ok(UpdateCheck {
         current: CURRENT.to_string(),

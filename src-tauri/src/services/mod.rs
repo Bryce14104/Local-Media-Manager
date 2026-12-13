@@ -499,18 +499,25 @@ pub fn hydrate_origins(library: &Library, records: &mut [MediaRecord]) {
         };
         record.volume_label = Some(volume.label.clone());
         record.volume_mount = Some(volume.last_mount.clone());
+        if !volume.online {
+            // The drive is unplugged — stat-ing every file would be wasted work.
+            record.original_online = false;
+            record.plug_hint = Some(volumes::plug_hint(&volume.label, &volume.last_mount, false));
+            continue;
+        }
         let relative = record.relative_path.clone().unwrap_or_default();
         let remounted = volumes::join_mount(&volume.last_mount, &relative);
         let suffix = crate::models::virtual_suffix(&record.file_path);
         let disk_path = crate::models::catalog_path(&record.file_path);
-        if remounted.is_file() && remounted.to_string_lossy() != disk_path {
+        let remounted_is_file = remounted.is_file();
+        if remounted_is_file && remounted.to_string_lossy() != disk_path {
             let next = format!("{}{suffix}", remounted.display());
             let _ = library.set_file_path(record.id, &next);
             record.file_path = next;
         }
         let live = Path::new(crate::models::catalog_path(&record.file_path));
         let on_volume = live.starts_with(&volume.last_mount);
-        record.original_online = remounted.is_file() || (on_volume && live.is_file());
+        record.original_online = remounted_is_file || (on_volume && live.is_file());
         record.plug_hint = Some(volumes::plug_hint(
             &volume.label,
             &volume.last_mount,

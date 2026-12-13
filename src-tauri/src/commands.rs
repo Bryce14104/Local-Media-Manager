@@ -573,26 +573,37 @@ pub fn entitlement(state: State<'_, Library>) -> Result<services::Entitlement, S
 }
 
 #[tauri::command]
-pub fn license_activate(
+pub async fn license_activate(
     key: String,
     state: State<'_, Library>,
 ) -> Result<services::Entitlement, String> {
-    services::license_activate(&state, &key)
+    let library = Library::clone(&*state);
+    async_runtime::spawn_blocking(move || services::license_activate(&library, &key))
+        .await
+        .map_err(|err| err.to_string())?
 }
 
 #[tauri::command]
-pub fn license_validate(state: State<'_, Library>) -> Result<services::Entitlement, String> {
-    services::license_validate(&state)
+pub async fn license_validate(state: State<'_, Library>) -> Result<services::Entitlement, String> {
+    let library = Library::clone(&*state);
+    async_runtime::spawn_blocking(move || services::license_validate(&library))
+        .await
+        .map_err(|err| err.to_string())?
 }
 
 #[tauri::command]
-pub fn license_deactivate(state: State<'_, Library>) -> Result<services::Entitlement, String> {
-    services::license_deactivate(&state)
+pub async fn license_deactivate(state: State<'_, Library>) -> Result<services::Entitlement, String> {
+    let library = Library::clone(&*state);
+    async_runtime::spawn_blocking(move || services::license_deactivate(&library))
+        .await
+        .map_err(|err| err.to_string())?
 }
 
 #[tauri::command]
-pub fn check_for_update() -> Result<services::UpdateCheck, String> {
-    services::check_for_update()
+pub async fn check_for_update() -> Result<services::UpdateCheck, String> {
+    async_runtime::spawn_blocking(services::check_for_update)
+        .await
+        .map_err(|err| err.to_string())?
 }
 
 #[tauri::command]

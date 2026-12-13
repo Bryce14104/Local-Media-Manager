@@ -106,10 +106,22 @@ export function PreferencesModal({
         {GROUPS.map((item) => (
           <button
             key={item.id}
+            id={`pref-tab-${item.id}`}
             type="button"
             role="tab"
             aria-selected={group === item.id}
+            aria-controls={`pref-panel-${item.id}`}
+            tabIndex={group === item.id ? 0 : -1}
             onClick={() => setGroup(item.id)}
+            onKeyDown={(event) => {
+              if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
+              event.preventDefault();
+              const index = GROUPS.findIndex((entry) => entry.id === group);
+              const delta = event.key === "ArrowRight" ? 1 : -1;
+              const next = GROUPS[(index + delta + GROUPS.length) % GROUPS.length];
+              setGroup(next.id);
+              document.getElementById(`pref-tab-${next.id}`)?.focus();
+            }}
             className={`flex-1 rounded-full px-3 py-1.5 text-sm ${
               group === item.id ? "bg-teal text-teal-ink" : "text-mute hover:text-foam"
             }`}
@@ -119,7 +131,12 @@ export function PreferencesModal({
         ))}
       </div>
 
-      <div className="mt-4 max-h-[60vh] overflow-auto pr-1">
+      <div
+        className="mt-4 max-h-[60vh] overflow-auto pr-1"
+        role="tabpanel"
+        id={`pref-panel-${group}`}
+        aria-labelledby={`pref-tab-${group}`}
+      >
         {group === "library" ? (
           <div className="space-y-3">
           <PrefCard title="Drives" hint="Previews stay in Shelf when a disk is unplugged. This only indexes new files on a drive you already added.">

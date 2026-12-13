@@ -445,31 +445,34 @@ export function Workspace() {
     let stop: (() => void) | undefined;
     let cancel = false;
     const pending: ThumbnailReady[] = [];
-    let frame = 0;
+    let timer: number | null = null;
+    const flush = () => {
+      timer = null;
+      if (pending.length === 0) return;
+      const batch = pending.splice(0, pending.length);
+      const byId = new Map(batch.map((ready) => [`library-${ready.id}`, ready]));
+      setItems((current) =>
+        current.map((item) => {
+          const ready = byId.get(item.id);
+          return ready
+            ? withPreview(item, ready.thumbnailPath, ready.proxyPath, ready.playPath, ready.filePath)
+            : item;
+        }),
+      );
+    };
     void listen<ThumbnailReady>("thumbnail-ready", (event) => {
       pending.push(event.payload);
-      if (frame) return;
-      frame = requestAnimationFrame(() => {
-        const batch = pending.splice(0, pending.length);
-        frame = 0;
-        if (batch.length === 0) return;
-        const byId = new Map(batch.map((ready) => [`library-${ready.id}`, ready]));
-        setItems((current) =>
-          current.map((item) => {
-            const ready = byId.get(item.id);
-            return ready
-              ? withPreview(item, ready.thumbnailPath, ready.proxyPath, ready.playPath, ready.filePath)
-              : item;
-          }),
-        );
-      });
+      // Previews arrive far faster than the UI needs them. Coalescing into
+      // ~7 updates a second keeps a big import from thrashing the whole app.
+      if (timer != null) return;
+      timer = window.setTimeout(flush, 150);
     }).then((unlisten) => {
       if (cancel) unlisten();
       else stop = unlisten;
     });
     return () => {
       cancel = true;
-      if (frame) cancelAnimationFrame(frame);
+      if (timer != null) window.clearTimeout(timer);
       stop?.();
     };
   }, []);

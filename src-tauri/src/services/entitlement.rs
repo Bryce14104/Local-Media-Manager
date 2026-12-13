@@ -26,6 +26,7 @@ const DAY_SECS: i64 = 86_400;
 
 const K_TRIAL_START: &str = "trial.started_at";
 const K_TRIAL_SEEN: &str = "trial.last_seen_at";
+const K_TRIAL_HIGH: &str = "trial.imports_high_water";
 const K_LICENSE_KEY: &str = "license.key";
 const K_ACTIVATION_ID: &str = "license.activation_id";
 const K_DEVICE_ID: &str = "license.device_id";
@@ -177,7 +178,19 @@ pub fn entitlement(library: &Library) -> Entitlement {
     let days_left = (TRIAL_DAYS - elapsed_days).max(0);
 
     let used = library.media_count().unwrap_or(0);
-    let imports_left = (TRIAL_IMPORT_LIMIT - used).max(0);
+    // Remember the highest count ever seen, so deleting media cannot extend
+    // the trial.
+    let high_water = library
+        .state_get(K_TRIAL_HIGH)
+        .ok()
+        .flatten()
+        .and_then(|raw| raw.parse::<i64>().ok())
+        .unwrap_or(0);
+    let effective_used = used.max(high_water);
+    if effective_used > high_water {
+        let _ = library.state_set(K_TRIAL_HIGH, &effective_used.to_string());
+    }
+    let imports_left = (TRIAL_IMPORT_LIMIT - effective_used).max(0);
 
     // Licence.
     let key = library.state_get(K_LICENSE_KEY).ok().flatten();

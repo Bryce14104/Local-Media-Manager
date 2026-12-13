@@ -563,24 +563,42 @@ function groupPins(items: StudioItem[], view: MapView, size: MapSize): { singles
       y: ((point.y - view.y) / view.h) * size.height,
     };
   });
-  const used = new Set<number>();
+  const used = new Uint8Array(pins.length);
   const singles: ScreenPin[] = [];
   const clusters: Cluster[] = [];
+  const radius2 = CLUSTER_RADIUS * CLUSTER_RADIUS;
+  // Bucket pins into a grid of CLUSTER_RADIUS cells so neighbours can be found
+  // in O(1) instead of scanning every pin (O(n^2) at 10k frames).
+  const buckets = new Map<string, number[]>();
+  pins.forEach((pin, index) => {
+    const key = `${Math.floor(pin.x / CLUSTER_RADIUS)}:${Math.floor(pin.y / CLUSTER_RADIUS)}`;
+    const list = buckets.get(key);
+    if (list) list.push(index);
+    else buckets.set(key, [index]);
+  });
   for (let index = 0; index < pins.length; index += 1) {
-    if (used.has(index)) continue;
-    used.add(index);
+    if (used[index]) continue;
+    used[index] = 1;
     const group = [pins[index]];
     const queue = [index];
     while (queue.length > 0) {
       const current = queue.pop() ?? 0;
-      for (let other = 0; other < pins.length; other += 1) {
-        if (used.has(other)) continue;
-        const dx = pins[other].x - pins[current].x;
-        const dy = pins[other].y - pins[current].y;
-        if (dx * dx + dy * dy <= CLUSTER_RADIUS * CLUSTER_RADIUS) {
-          used.add(other);
-          group.push(pins[other]);
-          queue.push(other);
+      const cellX = Math.floor(pins[current].x / CLUSTER_RADIUS);
+      const cellY = Math.floor(pins[current].y / CLUSTER_RADIUS);
+      for (let ox = cellX - 1; ox <= cellX + 1; ox += 1) {
+        for (let oy = cellY - 1; oy <= cellY + 1; oy += 1) {
+          const list = buckets.get(`${ox}:${oy}`);
+          if (!list) continue;
+          for (const other of list) {
+            if (used[other]) continue;
+            const dx = pins[other].x - pins[current].x;
+            const dy = pins[other].y - pins[current].y;
+            if (dx * dx + dy * dy <= radius2) {
+              used[other] = 1;
+              group.push(pins[other]);
+              queue.push(other);
+            }
+          }
         }
       }
     }
@@ -593,7 +611,7 @@ function groupPins(items: StudioItem[], view: MapView, size: MapSize): { singles
     const names = new Set(group.map((pin) => placeName(pin.item.folder)));
     const label = names.size === 1 ? `${[...names][0]} · ${group.length}` : `${group.length} frames`;
     clusters.push({
-      key: group.map((pin) => pin.item.id).join("-"),
+      key: `${group[0].item.id}-${group.length}`,
       items: group.map((pin) => pin.item),
       label,
       longitude,
