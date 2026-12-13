@@ -195,6 +195,7 @@ export function MediaMap({
     ),
   ];
   const groups = useMemo(() => groupPins(located, view, size), [located, view, size]);
+  const trips = useMemo(() => tripGroups(items), [items]);
   const previewItem = preview ? items.find((item) => item.id === preview.id) ?? null : null;
   const viewBounds = boundsFromBox({ x: view.x, y: view.y, w: view.w, h: view.h });
   const showCachePrompt =
@@ -404,7 +405,7 @@ export function MediaMap({
         {LAND_PATHS.map((path, index) => (
           <path key={index} d={path} fill="#1c222c" stroke="#2c3340" strokeWidth={0.45 * unit} />
         ))}
-        {tripGroups(items).map((trip) => {
+        {trips.map((trip) => {
           const points = trip.items
             .map((item) => {
               const point = project(item.longitude, item.latitude);

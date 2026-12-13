@@ -70,7 +70,7 @@ export function TelemetryBar({
         </span>
         <span className="hidden truncate sm:inline">{telemetry.syncLabel}</span>
         <span className="ml-auto hidden truncate md:inline">
-          {telemetry.storageUsed} indexed · {telemetry.storageFree} free
+          {telemetry.storageUsed} indexed · {telemetry.storageFree}
         </span>
         {telemetry.exportLabel ? <span className="truncate text-teal">{telemetry.exportLabel}</span> : null}
         <label className="ml-auto flex shrink-0 items-center gap-2 text-mute md:ml-0">

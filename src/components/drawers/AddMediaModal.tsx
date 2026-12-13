@@ -236,16 +236,53 @@ export function Modal({
   wide?: boolean;
   layer?: "default" | "top";
 }) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+
+  // Escape closes, and focus stays inside the dialog.
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    dialog.focus();
+    const root: HTMLDivElement = dialog;
+    function onKey(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        onClose();
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const items = Array.from(
+        root.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), [href], input:not([disabled]), select, textarea, [tabindex]:not([tabindex="-1"])',
+        ),
+      ).filter((element) => element.offsetParent !== null);
+      if (items.length === 0) return;
+      const first = items[0];
+      const last = items[items.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    }
+    root.addEventListener("keydown", onKey);
+    return () => root.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
   return (
     <div
       className={`fixed inset-0 grid place-items-center bg-black/60 p-4 ${layer === "top" ? "z-[70]" : "z-50"}`}
       onMouseDown={onClose}
     >
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        className={`w-full rounded-2xl border border-line bg-card p-5 ${wide ? "max-w-2xl" : "max-w-md"}`}
+        className={`w-full rounded-2xl border border-line bg-card p-5 outline-none ${wide ? "max-w-2xl" : "max-w-md"}`}
         onMouseDown={(event) => event.stopPropagation()}
       >
         <h2 className="text-lg font-medium">{title}</h2>

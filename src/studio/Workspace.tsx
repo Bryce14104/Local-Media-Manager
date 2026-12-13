@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { mediaSrc } from "../lib/mediaSrc";
+import { formatBytes } from "../lib/format";
 import {
   deleteFromDisk,
   desktopBridgeAvailable,
@@ -105,8 +106,14 @@ import {
   newlyPlugged,
   readAutoScanOnPlug,
   readPersonAliases,
+  readPreset,
+  readSort,
+  readViewMode,
   writeAutoScanOnPlug,
   writePersonAliases,
+  writePreset,
+  writeSort,
+  writeViewMode,
 } from "./libraryPrefs";
 import { numericSuffix } from "./insights";
 import { DEFAULT_SETTINGS } from "../lib/settings";
@@ -132,8 +139,8 @@ const INITIAL_TELEMETRY: Telemetry = {
   scanLabel: "Idle · catalog ready",
   scanProgress: null,
   syncLabel: "SQLite · ready",
-  storageUsed: "18.4 GB",
-  storageFree: "1.2 TB",
+  storageUsed: "—",
+  storageFree: "—",
   exportLabel: null,
   pipeline: null,
 };
@@ -172,15 +179,15 @@ export function Workspace() {
   const [query, setQuery] = useState("");
   const [aiSearch, setAiSearch] = useState(storedAiSearch);
   const [filters, setFilters] = useState<ActiveFilter[]>([]);
-  const [viewMode, setViewMode] = useState<ViewMode>("compact");
+  const [viewMode, setViewMode] = useState<ViewMode>(readViewMode);
   const [gridZoom, setGridZoom] = useState(readGridZoom);
-  const [sort, setSort] = useState<SortKey>("captured");
+  const [sort, setSort] = useState<SortKey>(readSort);
   const [slideshow, setSlideshow] = useState(readSlideshowSettings);
   const [autoScanOnPlug, setAutoScanOnPlug] = useState(readAutoScanOnPlug);
   const autoScanBusy = useRef(false);
   const [developOpen, setDevelopOpen] = useState(false);
   const [batchDevelop, setBatchDevelop] = useState(false);
-  const [preset, setPreset] = useState<LayoutPreset>("browse");
+  const [preset, setPreset] = useState<LayoutPreset>(readPreset);
   const [panelMode, setPanelMode] = useState<PanelMode>("hidden");
   const [panelCollapsed, setPanelCollapsed] = useState(false);
   const [panelPosition, setPanelPosition] = useState({ x: 64, y: 72 });
@@ -271,6 +278,28 @@ export function Workspace() {
       cancel = true;
     };
   }, []);
+
+  useEffect(() => {
+    writeViewMode(viewMode);
+  }, [viewMode]);
+
+  useEffect(() => {
+    writeSort(sort);
+  }, [sort]);
+
+  useEffect(() => {
+    writePreset(preset);
+  }, [preset]);
+
+  useEffect(() => {
+    const bytes = volumes.reduce((sum, volume) => sum + volume.mediaBytes, 0);
+    const count = volumes.reduce((sum, volume) => sum + volume.mediaCount, 0);
+    setTelemetry((current) => ({
+      ...current,
+      storageUsed: formatBytes(bytes),
+      storageFree: `${count.toLocaleString()} files`,
+    }));
+  }, [volumes]);
 
   function changeSettings(next: Settings) {
     setSettings(next);
@@ -634,6 +663,7 @@ export function Workspace() {
           return;
         }
         if (modal) {
+          if (modal === "add" && importBusy) return;
           setModal(null);
           return;
         }
