@@ -2,14 +2,23 @@
 //!
 //! Copies are atomic (write `*.shelfpart`, then rename) and tracked in a
 //! per-file ledger, so re-running only copies what is new or changed.
+//!
+//! Each source drive gets its own folder under the destination, so two drives
+//! that contain the same relative paths never overwrite each other. Runs are
+//! serialized (see `BACKUP_JOB`) and respect the global pause/stop controls.
 
 use crate::db::Library;
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
-use super::{scanner, volumes};
+use super::{catalog_control, scanner, volumes};
 
 const K_DESTINATION: &str = "backup.destination";
+
+/// Serializes backup runs, and lets a library reopen wait for an in-flight run.
+pub static BACKUP_JOB: Mutex<()> = Mutex::new(());
 
 #[derive(Debug, Clone, Serialize)]
 pub struct BackupRule {
@@ -102,15 +111,35 @@ pub fn status(library: &Library) -> BackupStatus {
     }
 }
 
+/// Block until no backup is running — used before swapping the open library.
+pub fn wait_for_idle() {
+    let _guard = BACKUP_JOB.lock().unwrap_or_else(|err| err.into_inner());
+}
+
+/// A readable, unique folder name for a source drive.
+fn source_folder(label: &str, fingerprint: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(fingerprint.as_bytes());
+    let tag: String = hasher.finalize().iter().take(4).map(|byte| format!("{byte:02x}")).collect();
+    let cleaned: String = label
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == ' ' || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+    let cleaned = cleaned.trim();
+    let name = if cleaned.is_empty() { "drive" } else { cleaned };
+    format!("{name}-{tag}")
+}
+
 /// Copy a source volume's files to the destination. `progress(done, total, label)`.
 pub fn run_backup<F>(library: &Library, fingerprint: &str, progress: F) -> Result<BackupReport, String>
 where
     F: Fn(usize, usize, &str),
 {
+    let _guard = BACKUP_JOB.lock().unwrap_or_else(|err| err.into_inner());
+
     let destination = destination(library).ok_or("Choose a backup destination first.")?;
     let dest = PathBuf::from(&destination);
     std::fs::create_dir_all(&dest).map_err(|err| err.to_string())?;
-    sweep_partials(&dest);
 
     let rule = library
         .backup_rules()
@@ -132,22 +161,42 @@ where
     if !mount.is_dir() {
         return Err(format!("{} is not connected.", volume.label));
     }
-    if dest.starts_with(&mount) {
+
+    // Refuse a destination inside the source — but treat the filesystem root
+    // (the mount for an internal disk on Linux) as "not a real source".
+    let dest_real = std::fs::canonicalize(&dest).unwrap_or_else(|_| dest.clone());
+    let mount_real = std::fs::canonicalize(&mount).unwrap_or_else(|_| mount.clone());
+    if mount_real != Path::new("/") && dest_real.starts_with(&mount_real) {
         return Err("The backup destination is inside the source drive. Pick a different folder.".into());
     }
+
+    // One folder per source, so two drives never overwrite each other.
+    let source_dir = dest.join(source_folder(&volume.label, fingerprint));
+    std::fs::create_dir_all(&source_dir).map_err(|err| err.to_string())?;
+    sweep_partials(&source_dir);
 
     let run_id = library.start_backup_run(rule.id).map_err(|err| err.to_string())?;
     let batch = scanner::scan_directory(&mount).map_err(|err| err.to_string())?;
     let total = batch.files.len();
     let mut report = BackupReport::default();
-    let mut errors: Vec<String> = Vec::new();
+    // Surface scan failures (unreadable folders) as well as copy failures.
+    let mut errors: Vec<String> = batch.errors.iter().take(50).cloned().collect();
+    report.failed = errors.len() as i64;
 
     for (index, file) in batch.files.iter().enumerate() {
-        progress(index, total, "Backing up");
-        let relative = volumes::relative_to(&file.path, &volume.last_mount);
-        if relative.is_empty() {
-            continue;
+        if catalog_control::canceled() {
+            break;
         }
+        catalog_control::wait_if_paused();
+        if catalog_control::canceled() {
+            break;
+        }
+        progress(index, total, "Backing up");
+
+        let relative = volumes::relative_to(&file.path, &volume.last_mount);
+        let Ok(target) = safe_target(&source_dir, &relative) else {
+            continue;
+        };
         let Ok(meta) = std::fs::metadata(&file.path) else {
             continue;
         };
@@ -159,14 +208,17 @@ where
             .map(|dur| dur.as_secs() as i64)
             .unwrap_or(0);
 
-        if let Ok(Some((known_size, known_modified, target))) = library.backup_file(rule.id, &relative) {
-            if known_size == size && known_modified == modified && Path::new(&target).is_file() {
+        if let Ok(Some((known_size, known_modified, known_target))) = library.backup_file(rule.id, &relative) {
+            if known_target == target.to_string_lossy()
+                && known_size == size
+                && known_modified == modified
+                && target.is_file()
+            {
                 report.skipped += 1;
                 continue;
             }
         }
 
-        let target = dest.join(&relative);
         match copy_atomic(&file.path, &target) {
             Ok(()) => {
                 let _ = library.put_backup_file(rule.id, &relative, &target.to_string_lossy(), size, modified);
@@ -183,18 +235,37 @@ where
     }
 
     let message = if errors.is_empty() { None } else { Some(errors.join("; ")) };
-    let _ = library.finish_backup_run(
+    let state = if catalog_control::canceled() { "canceled" } else { "done" };
+    if let Err(error) = library.finish_backup_run(
         run_id,
-        "done",
+        state,
         report.copied,
         report.skipped,
         report.failed,
         report.bytes,
         message.as_deref(),
-    );
-    let _ = library.touch_backup_rule(rule.id);
+    ) {
+        eprintln!("shelf backup: could not record the run: {error}");
+    }
+    if let Err(error) = library.touch_backup_rule(rule.id) {
+        eprintln!("shelf backup: could not update the rule: {error}");
+    }
     report.errors = errors;
     Ok(report)
+}
+
+/// Join `relative` under `root`, refusing anything that escapes it.
+fn safe_target(root: &Path, relative: &str) -> Result<PathBuf, ()> {
+    let relative = relative.trim_start_matches(['/', '\\']);
+    if relative.is_empty() || relative.contains("..") {
+        return Err(());
+    }
+    let target = root.join(relative.replace('\\', "/"));
+    if target.starts_with(root) {
+        Ok(target)
+    } else {
+        Err(())
+    }
 }
 
 /// Copy `source` to `target` via a `*.shelfpart` temp file so an interrupted
@@ -204,7 +275,7 @@ fn copy_atomic(source: &Path, target: &Path) -> std::io::Result<()> {
         std::fs::create_dir_all(parent)?;
     }
     let mut part = target.as_os_str().to_owned();
-    part.push(".shelfpart");
+    part.push(format!(".{}.shelfpart", std::process::id()));
     let part = PathBuf::from(part);
     std::fs::copy(source, &part)?;
     std::fs::rename(&part, target)?;

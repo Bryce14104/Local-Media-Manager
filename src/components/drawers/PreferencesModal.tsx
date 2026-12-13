@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { formatBytes, formatTimestamp } from "../../lib/format";
 import { openExternal, SHELF_PRICING_URL, SHELF_SITE } from "../../lib/license";
 import {
@@ -45,10 +45,12 @@ export function PreferencesModal({
   ffmpegOk,
   aliases,
   onAliases,
+  people,
   onOpenLibrary,
   onNewLibrary,
   onExportTravel,
   onRebuildPreviews,
+  onClearFaces,
   entitlement,
   onActivate,
   onDeactivate,
@@ -75,10 +77,12 @@ export function PreferencesModal({
   ffmpegOk?: boolean | null;
   aliases?: { alias: string; personId: string; name: string }[];
   onAliases?: (aliases: { alias: string; personId: string; name: string }[]) => void;
+  people?: { id: string; name: string }[];
   onOpenLibrary?: () => void;
   onNewLibrary?: () => void;
   onExportTravel?: () => void;
   onRebuildPreviews?: () => void;
+  onClearFaces?: () => void;
   entitlement?: Entitlement;
   onActivate?: (key: string) => Promise<void>;
   onDeactivate?: () => Promise<void>;
@@ -147,7 +151,7 @@ export function PreferencesModal({
               <p className="mt-3 text-xs text-mute">Install ffmpeg to play video proxies.</p>
             ) : null}
           </PrefCard>
-          <PrefCard title="Libraries" hint="The Air can open a travel pack of 720p previews. Originals stay on the archive disk.">
+          <PrefCard title="Libraries" hint="Another computer can open a travel pack of 720p previews. Originals stay on the archive disk.">
             <div className="flex flex-wrap gap-2">
               {onOpenLibrary ? (
                 <button type="button" onClick={onOpenLibrary} className="rounded-full border border-line px-3 py-1.5 text-xs text-foam hover:border-teal">
@@ -166,9 +170,9 @@ export function PreferencesModal({
               ) : null}
             </div>
           </PrefCard>
-          {onAliases ? (
-            <PrefCard title="Search aliases" hint="Type mum in search to jump to a named person.">
-              <AliasEditor aliases={aliases ?? []} onChange={onAliases} />
+          {onAliases && settings?.detect_faces ? (
+            <PrefCard title="Search aliases" hint="Type a nickname in search to jump to a person.">
+              <AliasEditor aliases={aliases ?? []} people={people ?? []} onChange={onAliases} />
             </PrefCard>
           ) : null}
           <PrefCard title="Keyboard" hint="Culling happens in fullscreen. Grid stays viewing-first.">
@@ -312,7 +316,12 @@ export function PreferencesModal({
           <LicencePanel entitlement={entitlement} onActivate={onActivate} onDeactivate={onDeactivate} />
         ) : null}
         {group === "processing" ? (
-          <ProcessingPanel settings={settings} onSettings={onSettings} onRebuildPreviews={onRebuildPreviews} />
+          <ProcessingPanel
+            settings={settings}
+            onSettings={onSettings}
+            onRebuildPreviews={onRebuildPreviews}
+            onClearFaces={onClearFaces}
+          />
         ) : null}
         {group === "backup" ? (
           <BackupPanel
@@ -371,14 +380,18 @@ function PrefToggle({
 
 function AliasEditor({
   aliases,
+  people,
   onChange,
 }: {
   aliases: { alias: string; personId: string; name: string }[];
+  people: { id: string; name: string }[];
   onChange: (aliases: { alias: string; personId: string; name: string }[]) => void;
 }) {
   const [alias, setAlias] = useState("");
-  const [name, setName] = useState("");
-  const [personId, setPersonId] = useState("");
+  const [personId, setPersonId] = useState(people[0]?.id ?? "");
+  useEffect(() => {
+    if (!personId && people[0]) setPersonId(people[0].id);
+  }, [people, personId]);
   return (
     <div className="space-y-2">
       {aliases.map((row) => (
@@ -395,35 +408,39 @@ function AliasEditor({
           </button>
         </div>
       ))}
-      <div className="grid grid-cols-3 gap-1">
-        <input
-          value={alias}
-          onChange={(event) => setAlias(event.target.value)}
-          placeholder="mum"
-          className="rounded-lg border border-line bg-studio px-2 py-1 text-xs outline-none"
-        />
-        <input
-          value={name}
-          onChange={(event) => setName(event.target.value)}
-          placeholder="Name"
-          className="rounded-lg border border-line bg-studio px-2 py-1 text-xs outline-none"
-        />
-        <input
-          value={personId}
-          onChange={(event) => setPersonId(event.target.value)}
-          placeholder="person-1"
-          className="rounded-lg border border-line bg-studio px-2 py-1 text-xs outline-none"
-        />
-      </div>
+      {people.length === 0 ? (
+        <p className="text-xs text-mute">No people yet. Name someone in AI Insights, then add a nickname here.</p>
+      ) : (
+        <div className="grid grid-cols-2 gap-1">
+          <input
+            value={alias}
+            onChange={(event) => setAlias(event.target.value)}
+            placeholder="mum"
+            className="rounded-lg border border-line bg-studio px-2 py-1 text-xs outline-none"
+          />
+          <select
+            value={personId}
+            onChange={(event) => setPersonId(event.target.value)}
+            className="rounded-lg border border-line bg-studio px-2 py-1 text-xs outline-none"
+          >
+            {people.map((person) => (
+              <option key={person.id} value={person.id}>
+                {person.name}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
       <button
         type="button"
-        className="rounded-full border border-line px-3 py-1 text-xs text-foam"
+        disabled={people.length === 0 || !alias.trim()}
+        className="rounded-full border border-line px-3 py-1 text-xs text-foam disabled:opacity-40"
         onClick={() => {
-          if (!alias.trim() || !personId.trim()) return;
-          onChange([...aliases, { alias: alias.trim(), personId: personId.trim(), name: name.trim() || alias.trim() }]);
+          const trimmed = alias.trim();
+          if (!trimmed || !personId) return;
+          const person = people.find((entry) => entry.id === personId);
+          onChange([...aliases, { alias: trimmed, personId, name: person?.name ?? trimmed }]);
           setAlias("");
-          setName("");
-          setPersonId("");
         }}
       >
         Add alias
@@ -638,10 +655,12 @@ function ProcessingPanel({
   settings,
   onSettings,
   onRebuildPreviews,
+  onClearFaces,
 }: {
   settings?: Settings;
   onSettings?: (next: Settings) => void;
   onRebuildPreviews?: () => void;
+  onClearFaces?: () => void;
 }) {
   if (!settings || !onSettings) {
     return (
@@ -660,7 +679,7 @@ function ProcessingPanel({
       <PrefCard title="After an import" hint="Choose what Shelf does once files are indexed.">
         <div className="space-y-3">
           <PrefToggle
-            label="Run AI scan (search tags + faces)"
+            label="Run AI scan (search tags)"
             checked={settings.run_vision}
             onChange={(value) => onSettings({ ...settings, run_vision: value })}
           />
@@ -669,7 +688,27 @@ function ProcessingPanel({
             checked={settings.generate_previews}
             onChange={(value) => onSettings({ ...settings, generate_previews: value })}
           />
+          <PrefToggle
+            label="Detect faces (group people)"
+            checked={settings.detect_faces}
+            onChange={(value) => onSettings({ ...settings, detect_faces: value })}
+          />
         </div>
+        {settings.detect_faces ? (
+          <div className="mt-3 flex justify-end">
+            <button
+              type="button"
+              onClick={onClearFaces}
+              className="rounded-full border border-line px-3 py-1.5 text-xs text-mute hover:border-danger hover:text-danger"
+            >
+              Clear detected faces
+            </button>
+          </div>
+        ) : (
+          <p className="mt-2 text-[11px] text-mute">
+            Face detection is off — no face models are downloaded and no face boxes appear.
+          </p>
+        )}
       </PrefCard>
 
       <PrefCard

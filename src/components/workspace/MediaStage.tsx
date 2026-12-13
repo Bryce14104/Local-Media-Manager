@@ -16,7 +16,6 @@ type MediaStageProps = {
   gridZoom: number;
   selectedIds: string[];
   primaryId: string | null;
-  onOpen: (id: string) => void;
   onView: (id: string) => void;
   selectMode: boolean;
   onSelectMode: (enabled: boolean) => void;

@@ -16,6 +16,7 @@ type Props = {
   onRenamePerson?: (personId: string, name: string) => void;
   onMergePeople?: (keepId: string, dropId: string) => void;
   onSplitFace?: (faceId: string) => void;
+  showPeople?: boolean;
 };
 
 type Focus = { type: "burst"; id: string } | { type: "bucket"; id: string };
@@ -31,6 +32,7 @@ export function InsightsView({
   onRenamePerson,
   onMergePeople,
   onSplitFace,
+  showPeople = true,
 }: Props) {
   const [query, setQuery] = useState("");
   const [focus, setFocus] = useState<Focus | null>(null);
@@ -89,7 +91,7 @@ export function InsightsView({
 
   const active = resolveFocus(filtered, focus);
   const visibleCount =
-    people.length +
+    (showPeople ? people.length : 0) +
     trips.length +
     filtered.bursts.length +
     filtered.cameras.length +
@@ -160,7 +162,7 @@ export function InsightsView({
               />
             ) : null}
 
-            {people.length > 0 ? (
+            {showPeople && people.length > 0 ? (
               <Section title="People" hint="Name, merge, or split a cluster. Search uses the name." count={people.length}>
                 <Row>
                   {people.map((person) => (

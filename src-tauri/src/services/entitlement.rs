@@ -97,11 +97,12 @@ fn hostname() -> String {
 
 fn mask_key(key: &str) -> String {
     let trimmed = key.trim();
-    if trimmed.len() <= 10 {
+    let chars: Vec<char> = trimmed.chars().collect();
+    if chars.len() <= 10 {
         return trimmed.to_string();
     }
-    let head = &trimmed[..5];
-    let tail = &trimmed[trimmed.len() - 4..];
+    let head: String = chars.iter().take(5).collect();
+    let tail: String = chars.iter().skip(chars.len() - 4).collect();
     format!("{head}…{tail}")
 }
 

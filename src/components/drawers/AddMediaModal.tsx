@@ -167,7 +167,7 @@ export function AddMediaModal({
           <p className="text-xs uppercase tracking-wide text-mute">When importing</p>
           <div className="mt-2 flex flex-col gap-2.5">
             <MiniToggle
-              label="Run AI scan (search tags + faces)"
+              label="Run AI scan (search tags)"
               checked={settings.run_vision}
               onChange={(value) => onSettings({ ...settings, run_vision: value })}
             />
@@ -237,39 +237,46 @@ export function Modal({
   layer?: "default" | "top";
 }) {
   const dialogRef = useRef<HTMLDivElement>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
-  // Escape closes, and focus stays inside the dialog.
+  // Escape closes; focus starts inside and stays inside. Runs once per mount, so
+  // parent re-renders never steal focus back to the dialog.
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
-    dialog.focus();
-    const root: HTMLDivElement = dialog;
-    function onKey(event: KeyboardEvent) {
-      if (event.key === "Escape") {
-        event.stopPropagation();
-        onClose();
-        return;
-      }
-      if (event.key !== "Tab") return;
-      const items = Array.from(
-        root.querySelectorAll<HTMLElement>(
+    const focusables = () =>
+      Array.from(
+        dialog.querySelectorAll<HTMLElement>(
           'button:not([disabled]), [href], input:not([disabled]), select, textarea, [tabindex]:not([tabindex="-1"])',
         ),
       ).filter((element) => element.offsetParent !== null);
+    const first = focusables()[0];
+    (first ?? dialog).focus();
+
+    function onKey(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        onCloseRef.current();
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const items = focusables();
       if (items.length === 0) return;
-      const first = items[0];
-      const last = items[items.length - 1];
-      if (event.shiftKey && document.activeElement === first) {
+      const firstItem = items[0];
+      const lastItem = items[items.length - 1];
+      const active = document.activeElement;
+      if (event.shiftKey && (active === firstItem || active === dialog)) {
         event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
+        lastItem.focus();
+      } else if (!event.shiftKey && active === lastItem) {
         event.preventDefault();
-        first.focus();
+        firstItem.focus();
       }
     }
-    root.addEventListener("keydown", onKey);
-    return () => root.removeEventListener("keydown", onKey);
-  }, [onClose]);
+    dialog.addEventListener("keydown", onKey);
+    return () => dialog.removeEventListener("keydown", onKey);
+  }, []);
 
   return (
     <div

@@ -400,6 +400,11 @@ export async function backupStatus(): Promise<BackupStatus> {
   return invoke<BackupStatus>("backup_status");
 }
 
+export async function clearFaces(): Promise<void> {
+  assertBridge();
+  return invoke("clear_faces");
+}
+
 export async function setBackupDestination(destination: string): Promise<void> {
   assertBridge();
   return invoke("set_backup_destination", { destination });

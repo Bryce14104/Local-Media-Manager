@@ -35,6 +35,7 @@ type LightboxProps = {
   onMarkOut?: (ms: number) => void;
   onDownload?: () => void;
   autoPlay?: boolean;
+  showFaces?: boolean;
 };
 
 export function Lightbox({
@@ -66,6 +67,7 @@ export function Lightbox({
   onMarkOut,
   onDownload,
   autoPlay = false,
+  showFaces = true,
 }: LightboxProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
@@ -357,7 +359,7 @@ export function Lightbox({
             quality={immersive || zoom > 1.05 ? "full" : "proxy"}
             onSize={(nextWidth, nextHeight) => setNatural({ width: nextWidth, height: nextHeight })}
           />
-          {item.faces.length > 0 && onPerson ? (
+          {showFaces && item.faces.length > 0 && onPerson ? (
             <div className="pointer-events-none absolute inset-0">
               {item.faces.map((face) => (
                 <button

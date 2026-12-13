@@ -202,84 +202,6 @@ struct Shot {
     captured_at: i64,
 }
 
-fn person_drafts(conn: &Connection) -> Result<Vec<Draft>, DbError> {
-    let mut stmt = conn.prepare(
-        "SELECT people.id, people.name, faces.media_id, faces.confidence
-         FROM people
-         JOIN faces ON faces.person_id = people.id
-         ORDER BY people.id ASC, faces.confidence DESC, faces.media_id ASC",
-    )?;
-    let rows = stmt
-        .query_map([], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, Option<String>>(1)?,
-                row.get::<_, i64>(2)?,
-                row.get::<_, f32>(3)?,
-            ))
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
-
-    let mut grouped: HashMap<i64, PersonAcc> = HashMap::new();
-    for (id, name, media_id, confidence) in rows {
-        let entry = grouped.entry(id).or_insert_with(|| PersonAcc {
-            name: name.clone(),
-            faces: 0,
-            members: Vec::new(),
-        });
-        entry.faces += 1;
-        if entry.name.as_deref().unwrap_or("").trim().is_empty() {
-            entry.name = name;
-        }
-        if let Some(member) = entry
-            .members
-            .iter_mut()
-            .find(|(media, _)| *media == media_id)
-        {
-            member.1 = member.1.max(confidence);
-        } else {
-            entry.members.push((media_id, confidence));
-        }
-    }
-
-    let mut drafts: Vec<Draft> = grouped
-        .into_iter()
-        .filter(|(_, entry)| !entry.members.is_empty())
-        .map(|(id, entry)| {
-            let name = entry
-                .name
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(str::to_string);
-            let score = entry.members.iter().map(|(_, value)| *value).sum::<f32>()
-                / entry.members.len() as f32;
-            Draft {
-                kind: "person",
-                label: name.unwrap_or_else(|| "Unnamed".to_string()),
-                summary: person_summary(entry.faces, entry.members.len()),
-                score,
-                source_id: Some(id),
-                members: entry.members,
-            }
-        })
-        .collect();
-    drafts.sort_by(|left, right| {
-        right
-            .members
-            .len()
-            .cmp(&left.members.len())
-            .then_with(|| left.label.cmp(&right.label))
-    });
-    Ok(drafts)
-}
-
-struct PersonAcc {
-    name: Option<String>,
-    faces: usize,
-    members: Vec<(i64, f32)>,
-}
-
 fn caption_rows(conn: &Connection) -> Result<Vec<CaptionRow>, DbError> {
     let mut stmt = conn.prepare(
         "SELECT media_id, label, score
@@ -355,14 +277,6 @@ fn burst_summary(count: usize, span: i64) -> String {
         return format!("{frames} · sequence");
     }
     format!("{frames} · {minutes} min")
-}
-
-fn person_summary(faces: usize, frames: usize) -> String {
-    if faces == frames {
-        frame_summary(frames)
-    } else {
-        format!("{faces} faces · {}", frame_summary(frames))
-    }
 }
 
 fn parent_folder(path: &str) -> String {

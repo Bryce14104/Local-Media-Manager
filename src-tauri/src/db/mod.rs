@@ -185,6 +185,15 @@ impl Library {
 
     // ---- backup ----
 
+    /// Remove every detected face and person cluster (local only).
+    pub fn clear_faces(&self) -> Result<(), DbError> {
+        let conn = self.lock()?;
+        conn.execute("DELETE FROM faces", [])?;
+        conn.execute("DELETE FROM people", [])?;
+        conn.execute("DELETE FROM clusters WHERE kind = 'person'", [])?;
+        Ok(())
+    }
+
     pub fn backup_rules(&self) -> Result<Vec<BackupRuleRow>, DbError> {
         let conn = self.lock()?;
         let mut stmt = conn.prepare(
@@ -321,11 +330,16 @@ impl Library {
             return Ok(0);
         }
         let conn = self.lock()?;
-        let placeholders = ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
-        let sql = format!("DELETE FROM media_files WHERE id NOT IN ({placeholders})");
-        let mut stmt = conn.prepare(&sql)?;
-        let params = rusqlite::params_from_iter(ids.iter());
-        Ok(stmt.execute(params)?)
+        // Chunk so a huge selection cannot exceed SQLite's variable limit.
+        const CHUNK: usize = 500;
+        let mut removed = 0usize;
+        for chunk in ids.chunks(CHUNK) {
+            let placeholders = chunk.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+            let sql = format!("DELETE FROM media_files WHERE id NOT IN ({placeholders})");
+            let mut stmt = conn.prepare(&sql)?;
+            removed += stmt.execute(rusqlite::params_from_iter(chunk.iter()))?;
+        }
+        Ok(removed)
     }
 
     pub fn rewrite_thumbnail_path(&self, id: i64, thumbnail_path: &str) -> Result<(), DbError> {
@@ -935,7 +949,14 @@ impl Library {
                 // wrong file.
                 match std::fs::metadata(disk) {
                     Ok(meta) => {
-                        if meta.len() as i64 != record.file_size {
+                        let size_ok = meta.len() as i64 == record.file_size;
+                        let mtime_ok = meta
+                            .modified()
+                            .ok()
+                            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                            .map(|dur| dur.as_secs() as i64 == record.modified_at)
+                            .unwrap_or(false);
+                        if !size_ok || !mtime_ok {
                             failed.push(format!(
                                 "{path}: changed on disk since it was indexed — not deleted"
                             ));
@@ -1219,9 +1240,10 @@ impl Library {
 
     pub fn origin_refcount(&self, disk: &str) -> Result<usize, DbError> {
         let conn = self.lock()?;
-        let like = format!("{disk}::v%");
+        // Escape LIKE wildcards so a `%` or `_` in a real path can't inflate the count.
+        let like = format!("{}::v%", escape_like(disk));
         let count: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM media_files WHERE file_path = ?1 OR file_path LIKE ?2",
+            "SELECT COUNT(*) FROM media_files WHERE file_path = ?1 OR file_path LIKE ?2 ESCAPE '\\'",
             params![disk, like],
             |row| row.get(0),
         )?;
@@ -1553,6 +1575,14 @@ fn blob_to_embedding(blob: &[u8]) -> Vec<f32> {
         .collect()
 }
 
+/// Escape `\`, `%`, and `_` for a SQL LIKE pattern used with `ESCAPE '\'`.
+fn escape_like(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
+}
+
 fn unix_now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1669,18 +1699,25 @@ mod tests {
         std::fs::write(&kept, b"kept").unwrap();
         std::fs::write(&gone, b"gone").unwrap();
         for path in [&kept, &gone] {
+            let meta = std::fs::metadata(path).unwrap();
+            let modified = meta
+                .modified()
+                .unwrap()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_secs() as i64;
             library
                 .upsert_media(NewMedia {
                     file_path: path.to_str().unwrap(),
                     content_hash: "abc",
-                    file_size: 4,
+                    file_size: meta.len() as i64,
                     created_at: None,
-                    modified_at: 10,
+                    modified_at: modified,
                     media_kind: MediaKind::Image,
                     exif_json: None,
                     captured_at: None,
-            volume_id: None,
-            relative_path: None,
+                    volume_id: None,
+                    relative_path: None,
                 })
                 .unwrap();
         }

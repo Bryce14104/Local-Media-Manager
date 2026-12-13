@@ -21,6 +21,8 @@ pub struct Settings {
     pub preview_jpeg_quality: u8,
     /// ONNX worker threads. `None` = auto (cores - 1, clamped 2–6).
     pub vision_threads: Option<usize>,
+    /// Detect and group faces. Off by default — it downloads extra models.
+    pub detect_faces: bool,
 }
 
 impl Default for Settings {
@@ -31,6 +33,7 @@ impl Default for Settings {
             preview_max_edge: 1600,
             preview_jpeg_quality: 80,
             vision_threads: None,
+            detect_faces: false,
         }
     }
 }
@@ -70,4 +73,5 @@ pub fn save(library: &Library, settings: Settings) -> Result<Settings, String> {
 pub fn apply(settings: &Settings) {
     super::thumbs::apply_quality(settings.preview_max_edge, settings.preview_jpeg_quality);
     super::vision::apply_threads(settings.vision_threads);
+    super::vision::apply_faces(settings.detect_faces);
 }

@@ -203,6 +203,7 @@ export type Settings = {
   preview_max_edge: number;
   preview_jpeg_quality: number;
   vision_threads: number | null;
+  detect_faces: boolean;
 };
 
 export type BackupRule = {

@@ -39,6 +39,7 @@ import {
   removeBackupRule,
   runBackup,
   setBackupDestination,
+  clearFaces,
   mergePeople,
   splitFace,
   removeFromLibrary,
@@ -353,6 +354,16 @@ export function Workspace() {
       reportError(error);
     }
   }
+
+  async function clearDetectedFaces() {
+    try {
+      await clearFaces();
+      setItems((current) => current.map((item) => ({ ...item, faces: [] })));
+      setToast("Detected faces cleared");
+    } catch (error) {
+      reportError(error);
+    }
+  }
   const [wantOriginal, setWantOriginal] = useState(false);
   const [conceptIndex, setConceptIndex] = useState<ConceptIndex | null>(null);
   const [conceptsLive, setConceptsLive] = useState(() => desktopBridgeAvailable());
@@ -367,14 +378,31 @@ export function Workspace() {
       ],
     [dupes, filters, needsLook],
   );
-  const visible = useMemo(
-    () => sortItems(items.filter((item) => matchesFilters(item, resolvedFilters)), sort),
-    [items, resolvedFilters, sort],
-  );
+  const visible = useMemo(() => {
+    // With face detection off, a person filter can never match anything.
+    const active = settings.detect_faces
+      ? resolvedFilters
+      : resolvedFilters.filter((filter) => filter.kind !== "person");
+    return sortItems(items.filter((item) => matchesFilters(item, active)), sort);
+  }, [items, resolvedFilters, sort, settings.detect_faces]);
   const palette = useMemo(() => suggestions(query, items, aiSearch), [query, items, aiSearch]);
   itemsRef.current = items;
   const primary = items.find((item) => item.id === primaryId) ?? null;
   const primaryCopies = useMemo(() => (primary ? otherCopies(items, primary) : []), [items, primary]);
+  const peopleOptions = useMemo(() => {
+    if (!settings.detect_faces) return [];
+    const map = new Map<string, string>();
+    for (const item of items) {
+      for (const face of item.faces) {
+        const current = map.get(face.personId);
+        const name = face.name?.trim();
+        if (!current || (name && current === "Unnamed person")) {
+          map.set(face.personId, name || current || "Unnamed person");
+        }
+      }
+    }
+    return [...map.entries()].map(([id, name]) => ({ id, name }));
+  }, [items, settings.detect_faces]);
   const lightboxPool = visible.some((item) => item.id === lightboxId) ? visible : items;
   const lightboxIndex = lightboxPool.findIndex((item) => item.id === lightboxId);
   const lightboxItem = lightboxIndex >= 0 ? (lightboxPool[lightboxIndex] ?? null) : null;
@@ -761,6 +789,7 @@ export function Workspace() {
   }, [lightboxId, items]);
 
   function applyPreset(next: LayoutPreset) {
+    if (next !== "map") setSelectingCache(false);
     setPreset(next);
     setPanelCollapsed(false);
     if (next === "inspect") {
@@ -776,6 +805,7 @@ export function Workspace() {
   }
 
   function chooseView(mode: ViewMode) {
+    if (mode !== "map") setSelectingCache(false);
     setViewMode(mode);
     if (mode === "map") {
       setPreset("map");
@@ -1009,7 +1039,10 @@ export function Workspace() {
       });
       setTelemetry((current) => ({
         ...current,
-        scanLabel: hits.length === 0 ? `No ONNX match for “${trimmed}”` : `ONNX matched ${hits.length}`,
+        scanLabel:
+          hits.length === 0
+            ? `No AI results for “${trimmed}”`
+            : `AI search · ${hits.length} ${hits.length === 1 ? "result" : "results"}`,
       }));
       if (hits.length === 0) setToast(`No Smart Search match for “${trimmed}”`);
       void logSearch(true, trimmed, hits.length === 0 ? "no embedding match" : `${hits.length} embedding matches`);
@@ -1053,11 +1086,6 @@ export function Workspace() {
     const nextFilters = applySearchMode(filters, true, items);
     setFilters(nextFilters);
     void logSearch(true, query, nextFilters.map((filter) => filterLabel(filter)).join(", ") || "visual tags");
-  }
-
-  function openItem(id: string) {
-    setPrimaryId(id);
-    if (preset === "inspect") setPanelMode("docked");
   }
 
   function viewItem(id: string) {
@@ -1929,6 +1957,7 @@ export function Workspace() {
             items={items}
             index={conceptsLive ? conceptIndex : null}
             pending={conceptsLive && conceptIndex == null}
+            showPeople={settings.detect_faces}
             onOpen={(id) => viewItem(id)}
             onShowFrames={showFrames}
             onShowSubject={showSubject}
@@ -1986,7 +2015,6 @@ export function Workspace() {
             gridZoom={gridZoom}
             selectedIds={selectedIds}
             primaryId={primaryId}
-            onOpen={openItem}
             onView={viewItem}
             selectMode={selectMode}
             onSelectMode={(enabled) => {
@@ -2032,6 +2060,7 @@ export function Workspace() {
             onCopyPath={() => primary && copyItemPath(primary)}
             otherCopies={primaryCopies}
             onRevealCopy={revealCopy}
+            showFaces={settings.detect_faces}
             onReveal={() =>
               requireOriginal(primary, () => {
                 if (primary?.sourcePath) void revealPath(primary.sourcePath).catch(() => undefined);
@@ -2071,6 +2100,9 @@ export function Workspace() {
           onNotes={(notes) => primary && saveNotes(primary.id, notes)}
           onKeywords={(keywords) => primary && saveKeywords(primary.id, keywords)}
           onCopyPath={() => primary && copyItemPath(primary)}
+          otherCopies={primaryCopies}
+          onRevealCopy={revealCopy}
+          showFaces={settings.detect_faces}
           onReveal={() =>
             requireOriginal(primary, () => {
               if (primary?.sourcePath) void revealPath(primary.sourcePath).catch(() => undefined);
@@ -2199,17 +2231,19 @@ export function Workspace() {
           healthLine={healthLine}
           ffmpegOk={ffmpegOk}
           aliases={aliases}
+          people={peopleOptions}
           onAliases={(next) => {
             setAliases(next);
             writePersonAliases(next);
           }}
-          onOpenLibrary={() => void openAnotherLibrary()}
-          onNewLibrary={() => void createLibrary()}
-          onExportTravel={() => void exportTravel()}
+          onOpenLibrary={() => void openAnotherLibrary().catch(reportError)}
+          onNewLibrary={() => void createLibrary().catch(reportError)}
+          onExportTravel={() => void exportTravel().catch(reportError)}
           onRebuildPreviews={() => {
             if (blockIfLocked()) return;
             void rebuildPreviews().then(() => setToast("Rebuilding previews")).catch(reportError);
           }}
+          onClearFaces={() => void clearDetectedFaces()}
           entitlement={entitlement}
           onActivate={handleActivate}
           onDeactivate={handleDeactivate}
@@ -2272,6 +2306,7 @@ export function Workspace() {
           onPrev={() => stepLightbox(-1)}
           onNext={() => stepLightbox(1)}
           autoPlay={slideshowPlay}
+          showFaces={settings.detect_faces}
           onJump={(id) => {
             setWantOriginal(false);
             lightboxIdRef.current = id;

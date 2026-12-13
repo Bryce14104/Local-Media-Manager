@@ -57,7 +57,7 @@ const TOPICS = [
     id: "files",
     title: "Travel and disks",
     steps: [
-      "Preferences can export a travel pack: a catalog slice plus 720p previews. Open that library on the Air.",
+      "Preferences can export a travel pack: a catalog slice plus 720p previews. Open that library on another computer.",
       "Plug the archive disk back in at home. Relink if the path moved.",
       "Write XMP puts rating, keywords, and GPS beside the original for Lightroom or Photo Mechanic.",
     ],

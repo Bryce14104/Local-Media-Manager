@@ -455,6 +455,7 @@ pub fn pause_catalog(paused: bool) {
 
 #[tauri::command]
 pub fn stop_catalog() {
+    // Backups poll the cancel flag themselves, so this stays responsive.
     services::request_cancel();
 }
 
@@ -481,6 +482,7 @@ pub fn export_travel_library(
 pub fn open_library(path: String, state: State<'_, Library>, app: AppHandle) -> Result<LibrarySummary, String> {
     let file = PathBuf::from(path.trim());
     services::request_cancel();
+    services::wait_for_backup();
     state.reopen(&file).map_err(|err| err.to_string())?;
     persist_active_library(&app, &file);
     spawn_catalog_jobs(Library::clone(&*state), app);
@@ -491,6 +493,7 @@ pub fn open_library(path: String, state: State<'_, Library>, app: AppHandle) -> 
 pub fn new_library(destination: String, state: State<'_, Library>, app: AppHandle) -> Result<LibrarySummary, String> {
     let dest = PathBuf::from(destination.trim());
     services::request_cancel();
+    services::wait_for_backup();
     if dest.is_dir() {
         let sqlite = dest.join("library.sqlite");
         state.reopen(&sqlite).map_err(|err| err.to_string())?;
@@ -608,6 +611,11 @@ pub fn set_settings(
 #[tauri::command]
 pub fn backup_status(state: State<'_, Library>) -> Result<services::BackupStatus, String> {
     Ok(services::backup_status(&state))
+}
+
+#[tauri::command]
+pub fn clear_faces(state: State<'_, Library>) -> Result<(), String> {
+    state.clear_faces().map_err(|err| err.to_string())
 }
 
 #[tauri::command]

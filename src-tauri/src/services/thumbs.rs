@@ -319,7 +319,11 @@ fn save_fitted(image: &DynamicImage, edge: u32, destination: &Path) -> Result<()
 }
 
 fn save_jpeg(image: &DynamicImage, destination: &Path) -> Result<(), ThumbError> {
-    let tmp = destination.with_extension("part.jpg");
+    // Unique temp per write so two rows sharing a content hash cannot
+    // interleave bytes into the same temp file.
+    static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+    let unique = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp = destination.with_extension(format!("part{unique}.jpg"));
     {
         let mut file = File::create(&tmp).map_err(|err| ThumbError::Io(err.to_string()))?;
         let rgb = image.to_rgb8();

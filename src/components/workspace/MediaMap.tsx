@@ -204,6 +204,7 @@ export function MediaMap({
     library.job == null &&
     !selectingCache &&
     !cachePromptDismissed &&
+    tool === "pan" &&
     view.w < 96 &&
     detailTiles.length === 0;
 

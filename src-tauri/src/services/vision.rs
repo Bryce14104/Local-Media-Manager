@@ -6,7 +6,7 @@
 //! stay on this machine after the first download.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use image::imageops::FilterType;
@@ -84,9 +84,22 @@ pub fn warm_vision() -> Result<(), VisionError> {
 /// User override for the ONNX worker-thread count (0 = auto).
 static THREADS_OVERRIDE: AtomicUsize = AtomicUsize::new(0);
 
+/// Whether face detection/grouping runs. Off by default.
+static FACES_ENABLED: AtomicBool = AtomicBool::new(false);
+
 /// Apply the user's thread preference. `None` restores the auto default.
 pub fn apply_threads(threads: Option<usize>) {
     THREADS_OVERRIDE.store(threads.unwrap_or(0).min(32), Ordering::Relaxed);
+}
+
+/// Enable or disable face detection/grouping. When off, the face models are
+/// never loaded (so they are never downloaded either).
+pub fn apply_faces(enabled: bool) {
+    FACES_ENABLED.store(enabled, Ordering::Relaxed);
+}
+
+fn faces_enabled() -> bool {
+    FACES_ENABLED.load(Ordering::Relaxed)
 }
 
 fn worker_threads() -> usize {
@@ -181,7 +194,9 @@ where
                 if let Err(error) = store_frame(library, target.id, &prepared.labels, &prepared.embedding) {
                     eprintln!("shelf index: could not store {}: {error}", target.file_path);
                 }
-                if let Some(image) = load_pixels(target) {
+                if faces_enabled()
+                    && let Some(image) = load_pixels(target)
+                {
                     match assign_faces(library, target.id, &image) {
                         Ok(count) if count > 0 => {
                             eprintln!("shelf index: {count} face(s) on {}", target.file_path);
