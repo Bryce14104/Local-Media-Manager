@@ -325,6 +325,12 @@ export function duplicateIds(items: StudioItem[]): string[] {
   return [...groups.values()].filter((group) => group.length > 1).flat();
 }
 
+/** Catalog rows that hold the same content as `item` (copies on other drives). */
+export function otherCopies(items: StudioItem[], item: StudioItem): StudioItem[] {
+  if (!item.hash) return [];
+  return items.filter((entry) => entry.id !== item.id && entry.hash === item.hash);
+}
+
 export function nextFlag(flag: FlagStatus): FlagStatus {
   if (flag === "unflagged") return "pick";
   if (flag === "pick") return "reject";

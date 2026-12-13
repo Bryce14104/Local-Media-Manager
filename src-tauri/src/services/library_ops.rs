@@ -110,7 +110,10 @@ pub fn relink_folder(library: &Library, root: &Path) -> Result<RelinkReport, sup
         let Ok(hash) = hash_file(&file.path) else {
             continue;
         };
-        if let Some(existing) = library.find_by_hash(&hash)? {
+        let Ok(size) = std::fs::metadata(&file.path).map(|meta| meta.len() as i64) else {
+            continue;
+        };
+        if let Some(existing) = library.find_by_hash(&hash, size)? {
             let volume = volumes::detect(&file.path);
             let volume_id = library.upsert_volume(&volume.fingerprint, &volume.label, &volume.mount)?;
             let relative = volumes::relative_to(&file.path, &volume.mount);

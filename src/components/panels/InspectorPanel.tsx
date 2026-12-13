@@ -24,6 +24,8 @@ type InspectorPanelProps = {
   onEdit?: () => void;
   onPerson?: (personId: string, name: string) => void;
   onWriteXmp?: () => void;
+  otherCopies?: StudioItem[];
+  onRevealCopy?: (item: StudioItem) => void;
 };
 
 export function InspectorPanel({
@@ -44,6 +46,8 @@ export function InspectorPanel({
   onEdit,
   onPerson,
   onWriteXmp,
+  otherCopies,
+  onRevealCopy,
 }: InspectorPanelProps) {
   const floating = mode === "floating";
   return (
@@ -110,6 +114,32 @@ export function InspectorPanel({
               <p className="text-xs text-mute">{item.matchReasons.join(" · ")}</p>
             ) : null}
             {item.virtualCopy ? <p className="text-xs text-teal">Virtual copy</p> : null}
+            {otherCopies && otherCopies.length > 0 ? (
+              <div className="rounded-xl border border-line bg-raised/60 px-3 py-2">
+                <p className="text-xs uppercase tracking-wide text-mute">
+                  Also on {otherCopies.length} {otherCopies.length === 1 ? "other drive" : "other drives"}
+                </p>
+                <ul className="mt-1 space-y-1">
+                  {otherCopies.map((copy) => (
+                    <li key={copy.id} className="flex items-center justify-between gap-2 text-xs">
+                      <span className="min-w-0 truncate text-foam">
+                        {copy.volumeLabel ?? "This computer"}
+                        <span className="text-mute"> · {copy.fileName}</span>
+                      </span>
+                      {onRevealCopy ? (
+                        <button
+                          type="button"
+                          onClick={() => onRevealCopy(copy)}
+                          className="shrink-0 text-mute hover:text-teal"
+                        >
+                          Show
+                        </button>
+                      ) : null}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
             <Stars rating={item.rating} onChange={onRate} />
             <div className="flex flex-wrap gap-1.5">
               {(["red", "yellow", "green", "blue", "purple"] as const).map((color) => (

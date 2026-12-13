@@ -262,12 +262,14 @@ impl Library {
         Ok(record)
     }
 
-    pub fn find_by_hash(&self, hash: &str) -> Result<Option<MediaRecord>, DbError> {
+    /// Find a catalog row by content hash. The size must match too, so a
+    /// partial-hash collision can never relink the wrong file.
+    pub fn find_by_hash(&self, hash: &str, size: i64) -> Result<Option<MediaRecord>, DbError> {
         let conn = self.lock()?;
         let mut stmt = conn.prepare(&format!(
-            "{MEDIA_SELECT} WHERE content_hash = ?1 AND file_path NOT LIKE '%::v%' LIMIT 1"
+            "{MEDIA_SELECT} WHERE content_hash = ?1 AND file_size = ?2 AND file_path NOT LIKE '%::v%' LIMIT 1"
         ))?;
-        Ok(stmt.query_row(params![hash], map_media).optional()?)
+        Ok(stmt.query_row(params![hash, size], map_media).optional()?)
     }
 
     pub fn find_by_volume_relative(

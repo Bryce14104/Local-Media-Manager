@@ -380,6 +380,10 @@ function filterIdeas(items: StudioItem[]): { keywords: string; hint: string; lab
     idea("filter-rating-5", "Rating 5", "rating:5", "rating 5 star", { kind: "rating", op: "=", value: 5 }),
     idea("filter-flag-pick", "Picks", "flag:pick", "flag pick", { kind: "flag", value: "pick" }),
     idea("filter-flag-reject", "Rejects", "flag:reject", "flag reject", { kind: "flag", value: "reject" }),
+    idea("filter-duplicates", "Duplicates", "duplicates", "duplicate same copy twice drive", {
+      kind: "duplicates",
+      ids: [],
+    }),
   ];
 
   for (const camera of unique(items.map((item) => item.camera))) {

@@ -81,7 +81,7 @@ import { SourceList } from "../components/workspace/SourceList";
 import { InsightsView } from "../components/workspace/InsightsView";
 import { MediaStage } from "../components/workspace/MediaStage";
 import { SelectionBar } from "../components/workspace/SelectionBar";
-import { createCatalog, duplicateIds, itemFromRecord, mergeItems, nextFlag, sortItems } from "./catalog";
+import { createCatalog, duplicateIds, itemFromRecord, mergeItems, nextFlag, otherCopies, sortItems } from "./catalog";
 import { itemsFromFiles } from "./previews";
 import { clampGridZoom, readGridZoom, writeGridZoom } from "./gridZoom";
 import { applyInsights } from "./insights";
@@ -281,6 +281,7 @@ export function Workspace() {
   const palette = useMemo(() => suggestions(query, items, aiSearch), [query, items, aiSearch]);
   itemsRef.current = items;
   const primary = items.find((item) => item.id === primaryId) ?? null;
+  const primaryCopies = useMemo(() => (primary ? otherCopies(items, primary) : []), [items, primary]);
   const lightboxPool = visible.some((item) => item.id === lightboxId) ? visible : items;
   const lightboxIndex = lightboxPool.findIndex((item) => item.id === lightboxId);
   const lightboxItem = lightboxIndex >= 0 ? (lightboxPool[lightboxIndex] ?? null) : null;
@@ -685,6 +686,12 @@ export function Workspace() {
     setImportError(null);
     setImportMessage(null);
     setModal("add");
+  }
+
+  function revealCopy(copy: StudioItem) {
+    setPrimaryId(copy.id);
+    setSelectedIds([copy.id]);
+    setPanelMode((current) => (current === "hidden" ? "docked" : current));
   }
 
   function openPreferences() {
@@ -1919,6 +1926,8 @@ export function Workspace() {
             onNotes={(notes) => primary && saveNotes(primary.id, notes)}
             onKeywords={(keywords) => primary && saveKeywords(primary.id, keywords)}
             onCopyPath={() => primary && copyItemPath(primary)}
+            otherCopies={primaryCopies}
+            onRevealCopy={revealCopy}
             onReveal={() =>
               requireOriginal(primary, () => {
                 if (primary?.sourcePath) void revealPath(primary.sourcePath).catch(() => undefined);
