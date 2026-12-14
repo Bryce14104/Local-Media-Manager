@@ -37,6 +37,7 @@ export function InsightsView({
   const [query, setQuery] = useState("");
   const [focus, setFocus] = useState<Focus | null>(null);
   const [pickedPeople, setPickedPeople] = useState<string[]>([]);
+  const [nameDraft, setNameDraft] = useState("");
   const people = useMemo(() => {
     const map = new Map<string, { id: string; name: string; items: StudioItem[] }>();
     for (const item of items) {
@@ -50,6 +51,10 @@ export function InsightsView({
     }
     return [...map.values()].sort((left, right) => right.items.length - left.items.length);
   }, [items]);
+  const selectedPerson = people.find((row) => row.id === pickedPeople[0]) ?? null;
+  useEffect(() => {
+    setNameDraft(selectedPerson?.name ?? "");
+  }, [selectedPerson?.id, selectedPerson?.name]);
   const trips = useMemo(() => tripGroups(items), [items]);
   const presented = useMemo(() => (pending ? null : presentConcepts(items, index)), [items, index, pending]);
   const overview = useMemo(() => (pending ? null : libraryOverview(items)), [items, pending]);
@@ -163,7 +168,11 @@ export function InsightsView({
             ) : null}
 
             {showPeople && people.length > 0 ? (
-              <Section title="People" hint="Name, merge, or split a cluster. Search uses the name." count={people.length}>
+              <Section
+                title="People"
+                hint="Click a face group, give it a name, then search by that name."
+                count={people.length}
+              >
                 <Row>
                   {people.map((person) => (
                     <GroupCard
@@ -182,6 +191,32 @@ export function InsightsView({
                     />
                   ))}
                 </Row>
+                {onRenamePerson && selectedPerson ? (
+                  <div className="mt-3 flex flex-wrap items-center gap-2 rounded-xl border border-line bg-raised/50 px-3 py-2">
+                    <span className="text-xs text-mute">Name this person</span>
+                    <input
+                      value={nameDraft}
+                      onChange={(event) => setNameDraft(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter" && nameDraft.trim()) {
+                          onRenamePerson(selectedPerson.id, nameDraft.trim());
+                        }
+                      }}
+                      placeholder="e.g. Mum"
+                      className="min-w-0 flex-1 rounded-lg border border-line bg-studio px-2 py-1 text-xs outline-none focus:border-teal"
+                    />
+                    <button
+                      type="button"
+                      disabled={!nameDraft.trim()}
+                      onClick={() => onRenamePerson(selectedPerson.id, nameDraft.trim())}
+                      className="rounded-full bg-teal px-3 py-1 text-xs font-medium text-teal-ink disabled:opacity-40"
+                    >
+                      Save name
+                    </button>
+                  </div>
+                ) : (
+                  <p className="mt-2 text-xs text-mute">Pick a face group above to name it.</p>
+                )}
                 <div className="mt-2 flex flex-wrap gap-2">
                   {onShowPerson && pickedPeople[0] ? (
                     <button
@@ -193,19 +228,6 @@ export function InsightsView({
                       }}
                     >
                       Show in library
-                    </button>
-                  ) : null}
-                  {onRenamePerson && (people.find((person) => pickedPeople.includes(person.id)) ?? people[0]) ? (
-                    <button
-                      type="button"
-                      className="text-xs text-mute hover:text-foam"
-                      onClick={() => {
-                        const person = people.find((row) => pickedPeople.includes(row.id)) ?? people[0];
-                        const name = window.prompt("Name this person", person?.name ?? "");
-                        if (name && person) onRenamePerson(person.id, name);
-                      }}
-                    >
-                      Rename
                     </button>
                   ) : null}
                   {onMergePeople && pickedPeople.length === 2 ? (

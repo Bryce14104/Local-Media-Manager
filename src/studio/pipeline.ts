@@ -10,14 +10,14 @@ export function pipelineReadout(job: PipelineStatus): { stage: string; percent: 
 export function pipelineStage(phase: string, label: string): string {
   if (phase === "done") return "Ready";
   const blob = `${phase} ${label}`.toLowerCase();
+  if (blob.includes("face")) return "Finding faces";
   if (blob.includes("caption")) return "Captioning";
   if (blob.includes("cluster")) return "Clustering";
   if (
     blob.includes("embed") ||
     blob.includes("onnx") ||
     blob.includes("pixel") ||
-    blob.includes("vision") ||
-    blob.includes("face")
+    blob.includes("vision")
   ) {
     return "Embedding";
   }

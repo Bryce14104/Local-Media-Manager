@@ -636,14 +636,17 @@ pub async fn scan_faces(
 ) -> Result<usize, String> {
     let library = Library::clone(&*state);
     let progress_app = app.clone();
-    async_runtime::spawn_blocking(move || {
+    let result = async_runtime::spawn_blocking(move || {
         services::scan_faces(&library, |done, total, label| {
             emit_progress(&progress_app, "faces", done, total, label);
         })
         .map_err(|err| err.to_string())
     })
     .await
-    .map_err(|err| err.to_string())?
+    .map_err(|err| err.to_string())?;
+    // Clear the progress readout (the frontend resets on a "done" phase).
+    emit_progress(&app, "done", 1, 1, "Catalog ready");
+    result
 }
 
 #[tauri::command]
