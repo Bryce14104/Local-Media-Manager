@@ -626,6 +626,9 @@ export function Workspace() {
             if (cancel) return;
             await refreshSources();
             if (cancel) return;
+            void readEntitlement().then((ent) => {
+              if (!cancel) setEntitlement(ent);
+            });
             previous = await listVolumes().catch(() => next);
             const line = report.indexed
               ? `${volume.label} is back — ${report.indexed} new · ${report.unchanged} unchanged`
@@ -1716,6 +1719,7 @@ export function Workspace() {
         `Indexed ${report.indexed} · ${report.unchanged} already in the library`,
       );
       void refreshSources();
+      void readEntitlement().then(setEntitlement);
     } catch (error) {
       setImportError(errorMessage(error));
       setImportMessage(null);
@@ -2016,6 +2020,7 @@ export function Workspace() {
                   const { media } = await fetchLibrary();
                   await paintLibrary(media);
                   await refreshSources();
+                  void readEntitlement().then(setEntitlement);
                   setTelemetry((current) => ({
                     ...current,
                     scanLabel: `Rescanned ${report.indexed} new · ${report.unchanged} unchanged`,
@@ -2033,6 +2038,7 @@ export function Workspace() {
                   const { media } = await fetchLibrary();
                   await paintLibrary(media);
                   await refreshSources();
+                  void readEntitlement().then(setEntitlement);
                   setTelemetry((current) => ({
                     ...current,
                     scanLabel: `Rescanned ${report.indexed} new · ${report.unchanged} unchanged`,

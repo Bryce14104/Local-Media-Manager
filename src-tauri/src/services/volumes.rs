@@ -257,31 +257,55 @@ fn windows_volume(path: &Path) -> DetectedVolume {
 
 #[cfg(windows)]
 fn vol_command(mount: &str) -> (String, String) {
-    let letter = mount.chars().next().unwrap_or('C');
-    let output = std::process::Command::new("cmd")
-        .args(["/C", &format!("vol {letter}:")])
-        .output()
-        .ok();
-    let text = output
-        .and_then(|out| String::from_utf8(out.stdout).ok())
-        .unwrap_or_default();
-    let mut label = String::new();
-    let mut serial = format!("letter-{letter}");
-    for line in text.lines() {
-        let lower = line.to_ascii_lowercase();
-        if lower.contains("serial") {
-            if let Some(rest) = line.split("is ").last() {
-                serial = rest.trim().to_string();
-            }
-            continue;
-        }
-        if label.is_empty()
-            && let Some(rest) = line.split(" is ").nth(1)
-        {
-            label = rest.trim().to_string();
-        }
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetVolumeInformationW(
+            lp_root_path_name: *const u16,
+            lp_volume_name_buffer: *mut u16,
+            n_volume_name_size: u32,
+            lp_volume_serial_number: *mut u32,
+            lp_maximum_component_length: *mut u32,
+            lp_file_system_flags: *mut u32,
+            lp_file_system_name_buffer: *mut u16,
+            n_file_system_name_size: u32,
+        ) -> i32;
     }
-    (label, serial)
+
+    let letter = mount.chars().next().unwrap_or('C');
+    let root = if mount.ends_with('\\') {
+        mount.to_string()
+    } else {
+        format!("{mount}\\")
+    };
+    let wide: Vec<u16> = OsStr::new(&root).encode_wide().chain(std::iter::once(0)).collect();
+    let mut name_buf = [0u16; 261];
+    let mut serial_num: u32 = 0;
+    let ok = unsafe {
+        GetVolumeInformationW(
+            wide.as_ptr(),
+            name_buf.as_mut_ptr(),
+            name_buf.len() as u32,
+            &mut serial_num,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if ok != 0 {
+        let len = name_buf.iter().position(|&ch| ch == 0).unwrap_or(name_buf.len());
+        let label = String::from_utf16_lossy(&name_buf[..len]).trim().to_string();
+        let serial = if serial_num != 0 {
+            format!("{:04X}-{:04X}", serial_num >> 16, serial_num & 0xFFFF)
+        } else {
+            format!("letter-{letter}")
+        };
+        return (label, serial);
+    }
+    (String::new(), format!("letter-{letter}"))
 }
 
 #[cfg(test)]

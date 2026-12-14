@@ -40,10 +40,12 @@ const STOP: [&str; 16] = [
     "yellow", "blue", "golden",
 ];
 
+#[cfg(test)]
 pub fn concept_index(label: &str) -> Option<usize> {
     CONCEPTS.iter().position(|concept| *concept == label)
 }
 
+#[cfg(test)]
 pub fn kind_for_concept(concept: &str) -> &'static str {
     match concept {
         "dog" | "cat" => "pet",
@@ -54,6 +56,7 @@ pub fn kind_for_concept(concept: &str) -> &'static str {
     }
 }
 
+#[cfg(test)]
 pub fn concepts_for_class(index: usize) -> &'static [&'static str] {
     if (151..=268).contains(&index) {
         return &["dog"];
@@ -95,6 +98,7 @@ pub fn concepts_for_class(index: usize) -> &'static [&'static str] {
     }
 }
 
+#[cfg(test)]
 pub fn class_is_concept(index: usize, concept: &str) -> bool {
     concepts_for_class(index).contains(&concept)
         || match concept {
@@ -175,6 +179,7 @@ pub fn extra_words_from_class_name(name: &str) -> Vec<String> {
     words
 }
 
+#[cfg(test)]
 pub fn query_embedding(query: &str) -> Vec<f32> {
     let mut embedding = vec![0.0; crate::models::IMAGENET_DIM + CONCEPTS.len()];
     let intent = resolve_query(query);
@@ -199,12 +204,14 @@ pub fn query_embedding(query: &str) -> Vec<f32> {
     embedding
 }
 
+#[cfg(test)]
 pub struct QueryIntent {
     pub concepts: Vec<&'static str>,
     pub class_indices: Vec<usize>,
     pub corrected: Vec<String>,
 }
 
+#[cfg(test)]
 pub fn resolve_query(query: &str) -> QueryIntent {
     let terms = query_terms(query);
     let corrected: Vec<String> = terms.iter().map(|term| correct_term(term)).collect();
@@ -289,6 +296,7 @@ pub fn concept_for_term(word: &str) -> Option<&'static str> {
     }
 }
 
+#[cfg(test)]
 pub fn query_terms(query: &str) -> Vec<String> {
     query
         .split(|character: char| !character.is_ascii_alphanumeric())
@@ -382,6 +390,7 @@ fn vocabulary() -> &'static Vec<String> {
     })
 }
 
+#[cfg(test)]
 pub fn imagenet_name(index: usize) -> Option<&'static str> {
     imagenet_names().get(index).copied()
 }

@@ -3,6 +3,7 @@
 //! The filesystem import time is not a capture time. When neither EXIF nor
 //! XMP has a date, callers leave `captured_at` empty.
 
+#[cfg(test)]
 use crate::services::exif::read_exif;
 use std::fs::File;
 use std::io::Read;
@@ -10,6 +11,7 @@ use std::path::Path;
 
 const EDGE: u64 = 4 * 1024 * 1024;
 
+#[cfg(test)]
 /// Unix seconds for the capture instant, when metadata has one.
 pub fn capture_unix(path: &Path) -> Option<i64> {
     let exif = read_exif(path).ok().flatten();

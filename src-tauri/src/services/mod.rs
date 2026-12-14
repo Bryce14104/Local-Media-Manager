@@ -86,6 +86,7 @@ enum IndexOutcome {
 ///
 /// A directory is scanned recursively. A file is stored only when Shelf
 /// recognizes its extension. Other paths are reported and skipped.
+#[cfg(test)]
 pub fn index_paths(library: &Library, paths: &[String]) -> Result<ScanReport, ServiceError> {
     index_paths_with(library, paths, |_, _| {})
 }
@@ -189,10 +190,12 @@ where
 ///
 /// A file is left untouched when its size and modification time still match
 /// the catalog and a hash is already stored. That path keeps the rating.
+#[cfg(test)]
 pub fn index_directory(library: &Library, root: &Path) -> Result<ScanReport, ServiceError> {
     index_directory_with(library, root, |_, _| {})
 }
 
+#[cfg(test)]
 pub fn index_directory_with<F>(
     library: &Library,
     root: &Path,
@@ -580,6 +583,7 @@ pub fn sync_volumes(library: &Library) {
     }
 }
 
+#[cfg(test)]
 pub fn newly_plugged<'a>(previous: &[VolumeRecord], current: &'a [VolumeRecord]) -> Vec<&'a VolumeRecord> {
     current
         .iter()

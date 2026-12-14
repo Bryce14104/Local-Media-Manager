@@ -101,7 +101,7 @@ const POLAR_DEACTIVATE: &str = "https://api.polar.sh/v1/customer-portal/license-
 /// Full-featured trial length, in days. Change this one number to adjust.
 pub const TRIAL_DAYS: i64 = 14;
 /// Trial import ceiling — the trial ends at whichever of the two comes first.
-pub const TRIAL_IMPORT_LIMIT: i64 = 2000;
+pub const TRIAL_IMPORT_LIMIT: i64 = 500;
 /// How long a validated licence keeps working with no network.
 const OFFLINE_GRACE_SECS: i64 = 30 * 86_400;
 const DAY_SECS: i64 = 86_400;

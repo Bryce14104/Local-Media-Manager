@@ -25,10 +25,13 @@ const TAG_TEMPERATURE: f32 = 100.0;
 
 const VISION_URL: &str =
     "https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/main/onnx/vision_model_quantized.onnx";
+const VISION_SHA256: &str = "583fd1110a514667812fee7d684952aaf82a99b959760c8d7dca7e0ab9839299";
 const TEXT_URL: &str =
     "https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/main/onnx/text_model_quantized.onnx";
+const TEXT_SHA256: &str = "73baab855d406190da9faa498cfedf65f15cf309f4cc7385b7b032e6d08e5c3a";
 const TOKENIZER_URL: &str =
     "https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/main/tokenizer.json";
+const TOKENIZER_SHA256: &str = "f7f3b7af117d467b58374797691a6438d3e6b9e9cef800dfd5dced7f697a90cd";
 
 pub struct Clip {
     vision: Session,
@@ -72,9 +75,9 @@ pub fn with_engine<T>(
 }
 
 pub fn load(threads: usize) -> Result<Clip, VisionError> {
-    ensure_file(VISION_MODEL, VISION_URL)?;
-    ensure_file(TEXT_MODEL, TEXT_URL)?;
-    ensure_file(TOKENIZER_FILE, TOKENIZER_URL)?;
+    ensure_file(VISION_MODEL, VISION_URL, VISION_SHA256)?;
+    ensure_file(TEXT_MODEL, TEXT_URL, TEXT_SHA256)?;
+    ensure_file(TOKENIZER_FILE, TOKENIZER_URL, TOKENIZER_SHA256)?;
     let environment = environment()?;
     let vision = session(environment, VISION_MODEL, threads)?;
     let text = session(environment, TEXT_MODEL, threads)?;
@@ -390,7 +393,10 @@ fn writable_models_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("models")
 }
 
-fn ensure_file(file_name: &str, url: &str) -> Result<PathBuf, VisionError> {
+fn ensure_file(file_name: &str, url: &str, expected_sha256: &str) -> Result<PathBuf, VisionError> {
+    use sha2::{Digest, Sha256};
+    use std::io::{Read, Write};
+
     let dest = model_path(file_name);
     if dest.is_file() && dest.metadata().map(|meta| meta.len() > 1_000).unwrap_or(false) {
         return Ok(dest);
@@ -413,12 +419,29 @@ fn ensure_file(file_name: &str, url: &str) -> Result<PathBuf, VisionError> {
         .header("Content-Length")
         .and_then(|value| value.parse::<u64>().ok());
     let mut reader = response.into_reader();
-    let copied = (|| -> std::io::Result<u64> {
+    let downloaded = (|| -> std::io::Result<(u64, String)> {
         let mut file = std::fs::File::create(&tmp)?;
-        std::io::copy(&mut reader, &mut file)
+        let mut hasher = Sha256::new();
+        let mut buf = vec![0_u8; 64 * 1024];
+        let mut total = 0u64;
+        loop {
+            let n = reader.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            file.write_all(&buf[..n])?;
+            hasher.update(&buf[..n]);
+            total += n as u64;
+        }
+        let digest: String = hasher
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        Ok((total, digest))
     })();
-    let bytes_written = match copied {
-        Ok(n) => n,
+    let (bytes_written, digest) = match downloaded {
+        Ok(res) => res,
         Err(err) => {
             let _ = std::fs::remove_file(&tmp);
             return Err(VisionError::Decode(err.to_string()));
@@ -428,6 +451,12 @@ fn ensure_file(file_name: &str, url: &str) -> Result<PathBuf, VisionError> {
         let _ = std::fs::remove_file(&tmp);
         return Err(VisionError::Decode(format!(
             "download {file_name}: incomplete transfer ({bytes_written} bytes)"
+        )));
+    }
+    if !digest.eq_ignore_ascii_case(expected_sha256) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(VisionError::Decode(format!(
+            "download {file_name}: SHA-256 mismatch (got {digest})"
         )));
     }
     if let Err(err) = super::replace_file(&tmp, &dest) {
@@ -611,7 +640,7 @@ mod tests {
 
     #[test]
     fn tokenizer_matches_clip_special_tokens() {
-        ensure_file(TOKENIZER_FILE, TOKENIZER_URL).unwrap();
+        ensure_file(TOKENIZER_FILE, TOKENIZER_URL, TOKENIZER_SHA256).unwrap();
         let tok = load_tokenizer().unwrap();
         let ids = tok.encode("a photo of a dog", true).unwrap();
         assert_eq!(ids.get_ids()[0], 49406);

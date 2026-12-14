@@ -98,7 +98,6 @@ pub struct BackupRuleRow {
 
 /// One backup run's outcome.
 pub struct BackupRunRow {
-    pub id: i64,
     pub started_at: i64,
     pub finished_at: Option<i64>,
     pub state: String,
@@ -320,20 +319,19 @@ impl Library {
         let conn = self.lock()?;
         Ok(conn
             .query_row(
-                "SELECT id, started_at, finished_at, state, copied, skipped, failed, bytes, message
+                "SELECT started_at, finished_at, state, copied, skipped, failed, bytes, message
                  FROM backup_runs ORDER BY id DESC LIMIT 1",
                 [],
                 |row| {
                     Ok(BackupRunRow {
-                        id: row.get(0)?,
-                        started_at: row.get(1)?,
-                        finished_at: row.get(2)?,
-                        state: row.get(3)?,
-                        copied: row.get(4)?,
-                        skipped: row.get(5)?,
-                        failed: row.get(6)?,
-                        bytes: row.get(7)?,
-                        message: row.get(8)?,
+                        started_at: row.get(0)?,
+                        finished_at: row.get(1)?,
+                        state: row.get(2)?,
+                        copied: row.get(3)?,
+                        skipped: row.get(4)?,
+                        failed: row.get(5)?,
+                        bytes: row.get(6)?,
+                        message: row.get(7)?,
                     })
                 },
             )
@@ -375,15 +373,6 @@ impl Library {
         Ok(())
     }
 
-    pub fn set_cull_hint(&self, id: i64, hint: Option<&str>) -> Result<(), DbError> {
-        let conn = self.lock()?;
-        conn.execute(
-            "UPDATE media_files SET cull_hint = ?1 WHERE id = ?2",
-            params![hint, id],
-        )?;
-        Ok(())
-    }
-
     pub fn set_marks(&self, path: &str, mark_in_ms: Option<i64>, mark_out_ms: Option<i64>) -> Result<MediaRecord, DbError> {
         let conn = self.lock()?;
         let changed = conn.execute(
@@ -403,15 +392,6 @@ impl Library {
         conn.execute(
             "UPDATE media_files SET video_json = ?1 WHERE file_path = ?2",
             params![video_json, path],
-        )?;
-        Ok(())
-    }
-
-    pub fn clear_thumbnail(&self, path: &str) -> Result<(), DbError> {
-        let conn = self.lock()?;
-        conn.execute(
-            "UPDATE media_files SET thumbnail_path = NULL WHERE file_path = ?1",
-            params![path],
         )?;
         Ok(())
     }
@@ -529,19 +509,6 @@ impl Library {
         false
     }
 
-    /// Find a catalog row by content hash. The size must match too, so a
-    /// partial-hash collision can never relink the wrong file.
-    pub fn find_by_hash(&self, hash: &str, size: i64) -> Result<Option<MediaRecord>, DbError> {
-        let conn = self.lock()?;
-        let db_dir = conn.path.parent().unwrap_or_else(|| Path::new(".")).to_path_buf();
-        let mut stmt = conn.prepare(&format!(
-            "{MEDIA_SELECT} WHERE content_hash = ?1 AND file_size = ?2 AND file_path NOT LIKE '%::v%' LIMIT 1"
-        ))?;
-        Ok(stmt
-            .query_row(params![hash, size], |row| map_media_with_dir(row, &db_dir))
-            .optional()?)
-    }
-
     /// Find all non-virtual catalog rows matching content hash and size.
     pub fn find_all_by_hash(&self, hash: &str, size: i64) -> Result<Vec<MediaRecord>, DbError> {
         let conn = self.lock()?;
@@ -630,6 +597,7 @@ impl Library {
         self.inner.concepts_dirty.store(true, Ordering::Release);
     }
 
+    #[cfg(test)]
     pub fn upsert_media(&self, media: NewMedia<'_>) -> Result<(), DbError> {
         let conn = self.lock()?;
         upsert_media_sql(&conn, media)?;
@@ -853,18 +821,6 @@ impl Library {
         let changed = conn.execute(
             "UPDATE media_files SET thumbnail_path = ?1 WHERE file_path = ?2",
             params![thumbnail_path, path],
-        )?;
-        if changed == 0 {
-            return Err(DbError::NotFound(path.to_string()));
-        }
-        Ok(())
-    }
-
-    pub fn set_exif_json(&self, path: &str, exif_json: &str) -> Result<(), DbError> {
-        let conn = self.lock()?;
-        let changed = conn.execute(
-            "UPDATE media_files SET exif_json = ?1 WHERE file_path = ?2",
-            params![exif_json, path],
         )?;
         if changed == 0 {
             return Err(DbError::NotFound(path.to_string()));
@@ -1185,18 +1141,6 @@ impl Library {
         rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
     }
 
-    pub fn clear_file_vision(&self, media_id: i64) -> Result<(), DbError> {
-        let mut state = self.lock()?;
-        let tx = state.conn.transaction()?;
-        tx.execute("DELETE FROM media_labels WHERE media_id = ?1", params![media_id])?;
-        tx.execute("DELETE FROM media_embeddings WHERE media_id = ?1", params![media_id])?;
-        tx.execute("DELETE FROM media_captions WHERE media_id = ?1", params![media_id])?;
-        tx.execute("DELETE FROM cluster_members WHERE media_id = ?1", params![media_id])?;
-        tx.commit()?;
-        self.inner.concepts_dirty.store(true, Ordering::Release);
-        Ok(())
-    }
-
     pub fn store_vision_frame(
         &self,
         media_id: i64,
@@ -1233,17 +1177,6 @@ impl Library {
         Ok(())
     }
 
-    pub fn upsert_embedding(&self, media_id: i64, embedding: &[f32]) -> Result<(), DbError> {
-        let blob = embedding_to_blob(embedding);
-        let conn = self.lock()?;
-        conn.execute(
-            "INSERT INTO media_embeddings (media_id, embedding) VALUES (?1, ?2)
-             ON CONFLICT(media_id) DO UPDATE SET embedding = excluded.embedding",
-            params![media_id, blob],
-        )?;
-        Ok(())
-    }
-
     pub fn visual_embeddings(&self) -> Result<Vec<(i64, String, Vec<f32>)>, DbError> {
         let conn = self.lock()?;
         let mut stmt = conn.prepare(
@@ -1261,6 +1194,7 @@ impl Library {
         rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
     }
 
+    #[cfg(test)]
     pub fn replace_labels(&self, media_id: i64, labels: &[(String, String, f32)]) -> Result<(), DbError> {
         let mut state = self.lock()?;
         let tx = state.conn.transaction()?;
@@ -1275,15 +1209,6 @@ impl Library {
         }
         tx.commit()?;
         self.inner.concepts_dirty.store(true, Ordering::Release);
-        Ok(())
-    }
-
-    pub fn mark_vision(&self, media_id: i64) -> Result<(), DbError> {
-        let conn = self.lock()?;
-        conn.execute(
-            "UPDATE media_files SET vision_at = ?1 WHERE id = ?2",
-            params![unix_now(), media_id],
-        )?;
         Ok(())
     }
 
@@ -1358,18 +1283,6 @@ impl Library {
             |row| row.get(0),
         )?;
         Ok(count as usize)
-    }
-
-    pub fn set_captured_at(&self, path: &str, captured_at: i64) -> Result<(), DbError> {
-        let conn = self.lock()?;
-        let changed = conn.execute(
-            "UPDATE media_files SET captured_at = ?1 WHERE file_path = ?2 AND captured_at IS NULL",
-            params![captured_at, path],
-        )?;
-        if changed > 0 {
-            self.inner.concepts_dirty.store(true, Ordering::Release);
-        }
-        Ok(())
     }
 
     fn lock(&self) -> Result<MutexGuard<'_, LibraryState>, DbError> {

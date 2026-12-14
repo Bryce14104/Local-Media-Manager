@@ -92,6 +92,7 @@ fn looks_like_water_or_sky(stats: &FrameStats) -> bool {
     stats.blue_bias > 10.0 && stats.mean > 35.0
 }
 
+#[cfg(test)]
 pub fn score_jpeg_file(path: &Path) -> Option<&'static str> {
     classify(&frame_stats(path)?)
 }

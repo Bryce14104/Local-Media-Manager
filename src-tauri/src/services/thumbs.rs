@@ -71,6 +71,7 @@ pub fn thumbnail_dir(library: &Library) -> PathBuf {
         .join("thumbnails")
 }
 
+#[cfg(test)]
 /// Write a JPEG preview for each file that does not have one yet.
 pub fn generate_missing_thumbnails_with<F, E>(library: &Library, progress: F, emit: E) -> Vec<ThumbnailReady>
 where
@@ -326,6 +327,7 @@ pub fn play_path(thumbnail: &Path) -> PathBuf {
     thumbnail.with_file_name(format!("{stem}.play.mp4"))
 }
 
+#[cfg(test)]
 pub fn write_thumbnail(source: &Path, destination: &Path) -> Result<(), ThumbError> {
     write_thumbnail_with_force(source, destination, false)
 }

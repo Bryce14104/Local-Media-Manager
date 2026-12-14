@@ -329,15 +329,7 @@ impl Engine {
     }
 }
 
-pub fn l2_normalize(values: &mut [f32]) {
-    let norm = values.iter().map(|value| value * value).sum::<f32>().sqrt();
-    if norm > 0.0 {
-        for value in values {
-            *value /= norm;
-        }
-    }
-}
-
+#[cfg(test)]
 pub fn cosine(left: &[f32], right: &[f32]) -> f32 {
     let mut dot = 0.0;
     let mut left_norm = 0.0;
