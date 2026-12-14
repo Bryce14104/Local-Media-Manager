@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { formatBytes, formatTimestamp } from "../../lib/format";
 import { openExternal, SHELF_PRICING_URL, SHELF_SITE } from "../../lib/license";
 import {
@@ -43,16 +43,11 @@ export function PreferencesModal({
   onRelink,
   healthLine,
   ffmpegOk,
-  aliases,
-  onAliases,
-  people,
+  onRebuildPreviews,
+  entitlement,
   onOpenLibrary,
   onNewLibrary,
   onExportTravel,
-  onRebuildPreviews,
-  onClearFaces,
-  onScanFaces,
-  entitlement,
   onActivate,
   onDeactivate,
   initialGroup = "library",
@@ -76,15 +71,10 @@ export function PreferencesModal({
   onRelink?: () => void;
   healthLine?: string | null;
   ffmpegOk?: boolean | null;
-  aliases?: { alias: string; personId: string; name: string }[];
-  onAliases?: (aliases: { alias: string; personId: string; name: string }[]) => void;
-  people?: { id: string; name: string }[];
   onOpenLibrary?: () => void;
   onNewLibrary?: () => void;
   onExportTravel?: () => void;
   onRebuildPreviews?: () => void;
-  onClearFaces?: () => void;
-  onScanFaces?: () => void;
   entitlement?: Entitlement;
   onActivate?: (key: string) => Promise<void>;
   onDeactivate?: () => Promise<void>;
@@ -189,11 +179,6 @@ export function PreferencesModal({
               ) : null}
             </div>
           </PrefCard>
-          {onAliases && settings?.detect_faces ? (
-            <PrefCard title="Search aliases" hint="Type a nickname in search to jump to a person.">
-              <AliasEditor aliases={aliases ?? []} people={people ?? []} onChange={onAliases} />
-            </PrefCard>
-          ) : null}
           <PrefCard title="Keyboard" hint="Culling happens in fullscreen. Grid stays viewing-first.">
             <p className="text-xs leading-relaxed text-mute">
               J/K or arrows move · Enter opens · E develops · Z 1:1 hold-to-zoom · C two-up · P pick · X reject · 1–5 rate · I/O video marks · F fullscreen
@@ -335,13 +320,7 @@ export function PreferencesModal({
           <LicencePanel entitlement={entitlement} onActivate={onActivate} onDeactivate={onDeactivate} />
         ) : null}
         {group === "processing" ? (
-          <ProcessingPanel
-            settings={settings}
-            onSettings={onSettings}
-            onRebuildPreviews={onRebuildPreviews}
-            onClearFaces={onClearFaces}
-            onScanFaces={onScanFaces}
-          />
+          <ProcessingPanel settings={settings} onSettings={onSettings} onRebuildPreviews={onRebuildPreviews} />
         ) : null}
         {group === "backup" ? (
           <BackupPanel
@@ -395,77 +374,6 @@ function PrefToggle({
         <span className={`block h-5 w-5 rounded-full bg-foam transition ${checked ? "translate-x-4" : "translate-x-0.5"}`} />
       </button>
     </label>
-  );
-}
-
-function AliasEditor({
-  aliases,
-  people,
-  onChange,
-}: {
-  aliases: { alias: string; personId: string; name: string }[];
-  people: { id: string; name: string }[];
-  onChange: (aliases: { alias: string; personId: string; name: string }[]) => void;
-}) {
-  const [alias, setAlias] = useState("");
-  const [personId, setPersonId] = useState(people[0]?.id ?? "");
-  useEffect(() => {
-    if (!personId && people[0]) setPersonId(people[0].id);
-  }, [people, personId]);
-  return (
-    <div className="space-y-2">
-      {aliases.map((row) => (
-        <div key={`${row.alias}-${row.personId}`} className="flex items-center justify-between gap-2 text-xs">
-          <span>
-            {row.alias} → {row.name || row.personId}
-          </span>
-          <button
-            type="button"
-            className="text-mute hover:text-foam"
-            onClick={() => onChange(aliases.filter((item) => item.alias !== row.alias || item.personId !== row.personId))}
-          >
-            Remove
-          </button>
-        </div>
-      ))}
-      {people.length === 0 ? (
-        <p className="text-xs text-mute">No people yet. Name someone in AI Insights, then add a nickname here.</p>
-      ) : (
-        <div className="grid grid-cols-2 gap-1">
-          <input
-            value={alias}
-            onChange={(event) => setAlias(event.target.value)}
-            placeholder="mum"
-            className="rounded-lg border border-line bg-studio px-2 py-1 text-xs outline-none"
-          />
-          <select
-            value={personId}
-            onChange={(event) => setPersonId(event.target.value)}
-            className="rounded-lg border border-line bg-studio px-2 py-1 text-xs outline-none"
-          >
-            {people.map((person) => (
-              <option key={person.id} value={person.id}>
-                {person.name}
-              </option>
-            ))}
-          </select>
-        </div>
-      )}
-      <button
-        type="button"
-        disabled={people.length === 0 || !alias.trim()}
-        className="rounded-full border border-line px-3 py-1 text-xs text-foam disabled:opacity-40"
-        onClick={() => {
-          const trimmed = alias.trim();
-          if (!trimmed || !personId) return;
-          const person = people.find((entry) => entry.id === personId);
-          onChange([...aliases, { alias: trimmed, personId, name: person?.name ?? trimmed }]);
-          setAlias("");
-        }}
-      >
-        Add alias
-      </button>
-    </div>
   );
 }
 
@@ -675,14 +583,10 @@ function ProcessingPanel({
   settings,
   onSettings,
   onRebuildPreviews,
-  onClearFaces,
-  onScanFaces,
 }: {
   settings?: Settings;
   onSettings?: (next: Settings) => void;
   onRebuildPreviews?: () => void;
-  onClearFaces?: () => void;
-  onScanFaces?: () => void;
 }) {
   if (!settings || !onSettings) {
     return (
@@ -710,34 +614,7 @@ function ProcessingPanel({
             checked={settings.generate_previews}
             onChange={(value) => onSettings({ ...settings, generate_previews: value })}
           />
-          <PrefToggle
-            label="Detect faces (group people)"
-            checked={settings.detect_faces}
-            onChange={(value) => onSettings({ ...settings, detect_faces: value })}
-          />
         </div>
-        {settings.detect_faces ? (
-          <div className="mt-3 flex flex-wrap justify-end gap-2">
-            <button
-              type="button"
-              onClick={onScanFaces}
-              className="rounded-full border border-line px-3 py-1.5 text-xs text-foam hover:border-teal hover:text-teal"
-            >
-              Scan for faces now
-            </button>
-            <button
-              type="button"
-              onClick={onClearFaces}
-              className="rounded-full border border-line px-3 py-1.5 text-xs text-mute hover:border-danger hover:text-danger"
-            >
-              Clear detected faces
-            </button>
-          </div>
-        ) : (
-          <p className="mt-2 text-[11px] text-mute">
-            Face detection is off — no face models are downloaded and no face boxes appear.
-          </p>
-        )}
       </PrefCard>
 
       <PrefCard

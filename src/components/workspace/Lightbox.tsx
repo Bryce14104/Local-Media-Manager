@@ -30,12 +30,10 @@ type LightboxProps = {
   poolIds?: string[];
   slideshow: SlideshowSettings;
   onSlideshow: (settings: SlideshowSettings) => void;
-  onPerson?: (personId: string, name: string) => void;
   onMarkIn?: (ms: number) => void;
   onMarkOut?: (ms: number) => void;
   onDownload?: () => void;
   autoPlay?: boolean;
-  showFaces?: boolean;
 };
 
 export function Lightbox({
@@ -62,12 +60,10 @@ export function Lightbox({
   poolIds = [],
   slideshow: slideshowSettings,
   onSlideshow,
-  onPerson,
   onMarkIn,
   onMarkOut,
   onDownload,
   autoPlay = false,
-  showFaces = true,
 }: LightboxProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
@@ -359,27 +355,6 @@ export function Lightbox({
             quality={immersive || zoom > 1.05 ? "full" : "proxy"}
             onSize={(nextWidth, nextHeight) => setNatural({ width: nextWidth, height: nextHeight })}
           />
-          {showFaces && item.faces.length > 0 && onPerson ? (
-            <div className="pointer-events-none absolute inset-0">
-              {item.faces.map((face) => (
-                <button
-                  key={face.id}
-                  type="button"
-                  className="pointer-events-auto absolute border border-teal/80"
-                  style={{
-                    left: `${face.x * 100}%`,
-                    top: `${face.y * 100}%`,
-                    width: `${face.width * 100}%`,
-                    height: `${face.height * 100}%`,
-                  }}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    onPerson(face.personId, face.name ?? "Unnamed person");
-                  }}
-                />
-              ))}
-            </div>
-          ) : null}
         </div>
       </div>
 

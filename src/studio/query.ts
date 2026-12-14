@@ -1,7 +1,7 @@
 import { captureMillis } from "./catalog";
 import { formatLatitude, formatLongitude } from "./geo";
 import { takePlace } from "./gazetteer";
-import { readPersonAliases } from "./libraryPrefs";
+
 import type {
   ActiveFilter,
   Filter,
@@ -23,7 +23,7 @@ const ACTIONS: { action: StudioAction; label: string; hint: string; keywords: st
   { action: "view-compact", label: "View: Compact grid", hint: "Tight tiles", keywords: "view compact grid" },
   { action: "view-timeline", label: "View: Timeline", hint: "Group by shoot day", keywords: "view timeline date" },
   { action: "view-map", label: "View: Map", hint: "Pins and the frame panel", keywords: "view map geo gps" },
-  { action: "view-people", label: "AI Insights", hint: "Bursts, cameras, scenes, and folders", keywords: "ai insights clusters bursts collections scenes cameras folders" },
+  { action: "view-people", label: "Library overview", hint: "Trips, bursts, cameras, folders, and the timeline", keywords: "library overview insights trips bursts collections cameras folders timeline months" },
   { action: "toggle-inspector", label: "Toggle info panel", hint: "Dock, float, or hide", keywords: "toggle inspector info panel exif" },
   { action: "clear-filters", label: "Clear filters", hint: "Show the full roll", keywords: "clear filters reset" },
   { action: "preferences", label: "Preferences", hint: "Library auto-scan, relink, slideshow, or map tiles", keywords: "preferences settings library drives auto scan plug relink slideshow playback map tiles download cache zoom area keyboard" },
@@ -78,7 +78,6 @@ const SUBJECT_WORDS: { words: string[]; value: string }[] = [
   { words: ["water", "waters", "ocean", "sea", "lake", "river"], value: "water" },
   { words: ["vehicles", "vehicle", "cars", "car", "auto"], value: "vehicle" },
   { words: ["architecture", "buildings", "building", "church", "castle"], value: "architecture" },
-  { words: ["people", "persons", "person", "portrait", "portraits", "faces", "face"], value: "person" },
   { words: ["flowers", "flower", "floral", "bloom"], value: "flower" },
   { words: ["food", "meal", "dinner", "lunch"], value: "food" },
   { words: ["mountains", "mountain", "alps", "alp", "peak", "peaks"], value: "mountain" },
@@ -100,18 +99,6 @@ export function parseQuery(input: string, items: StudioItem[] = [], aiSearch = t
   return parseSearch(input, items, aiSearch);
 }
 
-/** Map a typed alias such as `mum` onto a named person filter. */
-export function filterFromAlias(
-  query: string,
-  aliases: { alias: string; personId: string; name: string }[],
-): Filter | null {
-  const rest = ` ${query} `;
-  for (const alias of aliases) {
-    const taken = takePhrase(rest, alias.alias);
-    if (taken.found) return { kind: "person", personId: alias.personId, name: alias.name || alias.alias };
-  }
-  return null;
-}
 
 export function parseSearch(input: string, items: StudioItem[], aiSearch = true): Filter[] {
   const filters: Filter[] = [];
@@ -122,19 +109,6 @@ export function parseSearch(input: string, items: StudioItem[], aiSearch = true)
   }
   let rest = input.replace(STRUCTURED, " ");
   if (aiSearch) {
-    const people = namedPeople(items).sort((left, right) => right.name.length - left.name.length);
-    for (const person of people) {
-      const taken = takePhrase(rest, person.name);
-      if (!taken.found) continue;
-      rest = taken.rest;
-      filters.push({ kind: "person", personId: person.personId, name: person.name });
-    }
-    for (const alias of readPersonAliases()) {
-      const taken = takePhrase(rest, alias.alias);
-      if (!taken.found) continue;
-      rest = taken.rest;
-      filters.push({ kind: "person", personId: alias.personId, name: alias.name || alias.alias });
-    }
     const phrases = [
       ...SUBJECT_WORDS.flatMap((entry) => entry.words.map((word) => ({ phrase: word, value: entry.value }))),
       ...subjectLabels(items).map((label) => ({ phrase: label, value: label })),
@@ -233,7 +207,7 @@ export function suggestions(query: string, items: StudioItem[], aiSearch = true)
 export function upsertFilter(current: ActiveFilter[], filter: Filter): ActiveFilter[] {
   const id = filterKey(filter);
   const kept = current.filter((item) =>
-    filter.kind === "text" || filter.kind === "subject" || filter.kind === "person"
+    filter.kind === "text" || filter.kind === "subject"
       ? item.id !== id
       : item.kind !== filter.kind,
   );
@@ -269,8 +243,6 @@ export function filterLabel(filter: ActiveFilter): string {
       return filter.label;
     case "visual":
       return filter.label;
-    case "person":
-      return filter.name;
     case "subject":
       return subjectTitle(filter.value);
     case "color":
@@ -478,11 +450,8 @@ function matchesOne(item: StudioItem, filter: Filter): boolean {
       return filter.ids.includes(item.id);
     case "visual":
       return filter.ids.includes(item.id);
-    case "person":
-      return item.faces.some((face) => face.personId === filter.personId);
     case "subject": {
       const value = filter.value.toLowerCase();
-      if (value === "person") return item.faces.length > 0;
       return item.subjects.some(
         (tag) =>
           tag.label.toLowerCase() === value ||
@@ -541,8 +510,6 @@ function filterKey(filter: Filter): string {
       return "cluster";
     case "visual":
       return "visual";
-    case "person":
-      return `person:${filter.personId}`;
     case "subject":
       return `subject:${filter.value.toLowerCase()}`;
     case "color":
@@ -570,16 +537,6 @@ function filterKey(filter: Filter): string {
   }
 }
 
-function namedPeople(items: StudioItem[]): { personId: string; name: string }[] {
-  const people = new Map<string, string>();
-  for (const item of items) {
-    for (const face of item.faces) {
-      if (face.name && face.name.trim()) people.set(face.personId, face.name.trim());
-    }
-  }
-  return [...people.entries()].map(([personId, name]) => ({ personId, name }));
-}
-
 function subjectLabels(items: StudioItem[]): string[] {
   return [...new Set(items.flatMap((item) => item.subjects.map((tag) => tag.label.toLowerCase())))];
 }
@@ -597,14 +554,9 @@ function retargetFilter(filter: ActiveFilter, aiSearch: boolean, items: StudioIt
   if (!aiSearch && filter.kind === "subject") {
     return { kind: "text", value: filter.value, id: `text:${filter.value.toLowerCase()}` };
   }
-  if (!aiSearch && filter.kind === "person") {
-    return { kind: "text", value: filter.name, id: `text:${filter.name.toLowerCase()}` };
-  }
   if (aiSearch && filter.kind === "text") {
     const visual = subjectValueForToken(filter.value, items);
     if (visual) return { kind: "subject", value: visual, id: `subject:${visual.toLowerCase()}` };
-    const person = namedPeople(items).find((entry) => entry.name.toLowerCase() === filter.value.toLowerCase());
-    if (person) return { kind: "person", personId: person.personId, name: person.name, id: `person:${person.personId}` };
   }
   return filter;
 }

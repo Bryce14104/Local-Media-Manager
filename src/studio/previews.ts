@@ -51,7 +51,6 @@ export async function itemsFromFiles(
       volumeId: null,
       volumeLabel: null,
       sourcePath: null,
-      faces: [],
       subjects: [],
       colorLabel: null,
       rotation: 0,

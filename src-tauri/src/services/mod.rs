@@ -26,7 +26,7 @@ pub use library_ops::{
 pub use thumbs::{
     attach_sidecars, extract_largest_jpeg, ffmpeg_available, generate_previews,
 };
-pub use vision::{recognize_library, scan_faces, search_embeddings, similar_to, warm_vision};
+pub use vision::{recognize_library, search_embeddings, similar_to, warm_vision};
 pub use cull::score_library as score_cull;
 pub use entitlement::{
     entitlement, license_activate, license_deactivate, license_validate, Entitlement,

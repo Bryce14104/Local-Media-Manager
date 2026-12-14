@@ -96,21 +96,6 @@ export async function fetchConcepts(): Promise<ConceptIndex> {
   return invoke<ConceptIndex>("list_concepts");
 }
 
-export async function renamePerson(id: number, name: string | null): Promise<void> {
-  assertBridge();
-  return invoke("rename_person", { id, name });
-}
-
-export async function mergePeople(keepId: number, dropId: number): Promise<void> {
-  assertBridge();
-  return invoke("merge_people", { keepId, dropId });
-}
-
-export async function splitFace(faceId: number): Promise<number> {
-  assertBridge();
-  return invoke<number>("split_face", { faceId });
-}
-
 export type EmbeddingHit = {
   mediaId: number;
   path: string;
@@ -398,16 +383,6 @@ export async function saveSettings(settings: Settings): Promise<Settings> {
 export async function backupStatus(): Promise<BackupStatus> {
   assertBridge();
   return invoke<BackupStatus>("backup_status");
-}
-
-export async function clearFaces(): Promise<void> {
-  assertBridge();
-  return invoke("clear_faces");
-}
-
-export async function scanFaces(): Promise<number> {
-  assertBridge();
-  return invoke<number>("scan_faces");
 }
 
 export async function setBackupDestination(destination: string): Promise<void> {

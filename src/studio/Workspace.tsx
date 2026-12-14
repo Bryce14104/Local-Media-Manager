@@ -39,10 +39,6 @@ import {
   removeBackupRule,
   runBackup,
   setBackupDestination,
-  clearFaces,
-  scanFaces,
-  mergePeople,
-  splitFace,
   removeFromLibrary,
   revealPath,
   setColor,
@@ -54,7 +50,6 @@ import {
   setDevelop,
   albumMediaIds,
   exportMedia,
-  renamePerson,
   writeBytes,
   listAlbums,
   listVolumes,
@@ -107,12 +102,10 @@ import {
   AUTO_SCAN_POLL_MS,
   newlyPlugged,
   readAutoScanOnPlug,
-  readPersonAliases,
   readPreset,
   readSort,
   readViewMode,
   writeAutoScanOnPlug,
-  writePersonAliases,
   writePreset,
   writeSort,
   writeViewMode,
@@ -220,7 +213,6 @@ export function Workspace() {
   const [comparePrevious, setComparePrevious] = useState(false);
   const [healthLine, setHealthLine] = useState<string | null>(null);
   const [catalogPaused, setCatalogPaused] = useState(false);
-  const [aliases, setAliases] = useState(readPersonAliases);
   const [ffmpegOk, setFfmpegOk] = useState<boolean | null>(null);
   const [needsLook, setNeedsLook] = useState(false);
   const [slideshowPlay, setSlideshowPlay] = useState(false);
@@ -356,27 +348,6 @@ export function Workspace() {
     }
   }
 
-  async function clearDetectedFaces() {
-    try {
-      await clearFaces();
-      setItems((current) => current.map((item) => ({ ...item, faces: [] })));
-      setToast("Detected faces cleared");
-    } catch (error) {
-      reportError(error);
-    }
-  }
-
-  async function scanForFaces() {
-    try {
-      setToast("Scanning for faces…");
-      const found = await scanFaces();
-      const snapshot = await fetchInsights().catch(() => null);
-      if (snapshot) setItems((current) => applyInsights(current, snapshot));
-      setToast(found > 0 ? `Found ${found} face${found === 1 ? "" : "s"}` : "No faces found");
-    } catch (error) {
-      reportError(error);
-    }
-  }
   const [wantOriginal, setWantOriginal] = useState(false);
   const [conceptIndex, setConceptIndex] = useState<ConceptIndex | null>(null);
   const [conceptsLive, setConceptsLive] = useState(() => desktopBridgeAvailable());
@@ -391,31 +362,14 @@ export function Workspace() {
       ],
     [dupes, filters, needsLook],
   );
-  const visible = useMemo(() => {
-    // With face detection off, a person filter can never match anything.
-    const active = settings.detect_faces
-      ? resolvedFilters
-      : resolvedFilters.filter((filter) => filter.kind !== "person");
-    return sortItems(items.filter((item) => matchesFilters(item, active)), sort);
-  }, [items, resolvedFilters, sort, settings.detect_faces]);
+  const visible = useMemo(
+    () => sortItems(items.filter((item) => matchesFilters(item, resolvedFilters)), sort),
+    [items, resolvedFilters, sort],
+  );
   const palette = useMemo(() => suggestions(query, items, aiSearch), [query, items, aiSearch]);
   itemsRef.current = items;
   const primary = items.find((item) => item.id === primaryId) ?? null;
   const primaryCopies = useMemo(() => (primary ? otherCopies(items, primary) : []), [items, primary]);
-  const peopleOptions = useMemo(() => {
-    if (!settings.detect_faces) return [];
-    const map = new Map<string, string>();
-    for (const item of items) {
-      for (const face of item.faces) {
-        const current = map.get(face.personId);
-        const name = face.name?.trim();
-        if (!current || (name && current === "Unnamed person")) {
-          map.set(face.personId, name || current || "Unnamed person");
-        }
-      }
-    }
-    return [...map.entries()].map(([id, name]) => ({ id, name }));
-  }, [items, settings.detect_faces]);
   const lightboxPool = visible.some((item) => item.id === lightboxId) ? visible : items;
   const lightboxIndex = lightboxPool.findIndex((item) => item.id === lightboxId);
   const lightboxItem = lightboxIndex >= 0 ? (lightboxPool[lightboxIndex] ?? null) : null;
@@ -1022,7 +976,7 @@ export function Workspace() {
     }
     const parsed = parseQuery(trimmed, items, true);
     const structured = parsed.filter(
-      (filter) => filter.kind !== "subject" && filter.kind !== "person" && filter.kind !== "text",
+      (filter) => filter.kind !== "subject" && filter.kind !== "text",
     );
     try {
       const hits = await searchEmbeddings(trimmed);
@@ -1038,14 +992,13 @@ export function Workspace() {
         })),
       );
       const ids = hits.map((hit) => `library-${hit.mediaId}`);
-      const extra = parsed.filter((filter) => filter.kind === "subject" || filter.kind === "person" || filter.kind === "region");
+      const extra = parsed.filter((filter) => filter.kind === "subject" || filter.kind === "region");
       setFilters((current) => {
         const kept = current.filter(
           (filter) =>
             filter.kind !== "visual" &&
             filter.kind !== "subject" &&
             filter.kind !== "text" &&
-            filter.kind !== "person" &&
             filter.kind !== "region",
         );
         const visual = ids.length
@@ -1090,7 +1043,6 @@ export function Workspace() {
     }
     const words = filters.flatMap((filter) => {
       if (filter.kind === "subject" || filter.kind === "text") return [filter.value];
-      if (filter.kind === "person") return [filter.name];
       if (filter.kind === "visual") return [filter.label];
       return [];
     });
@@ -1698,11 +1650,6 @@ export function Workspace() {
     chooseView("compact");
   }
 
-  function showSubject(label: string) {
-    setFilters((current) => upsertFilter(current, { kind: "subject", value: label }));
-    chooseView("compact");
-  }
-
   function saveNotes(id: string, notes: string) {
     setItems((current) => current.map((item) => (item.id === id ? { ...item, notes } : item)));
     const path = items.find((item) => item.id === id)?.sourcePath;
@@ -1973,55 +1920,8 @@ export function Workspace() {
             items={items}
             index={conceptsLive ? conceptIndex : null}
             pending={conceptsLive && conceptIndex == null}
-            showPeople={settings.detect_faces}
             onOpen={(id) => viewItem(id)}
             onShowFrames={showFrames}
-            onShowSubject={showSubject}
-            onShowPerson={(personId, name) => {
-              setFilters((current) => upsertFilter(current, { kind: "person", personId, name }));
-              chooseView("compact");
-            }}
-            onRenamePerson={(personId, name) => {
-              const id = numericSuffix(personId, "person-");
-              if (id == null) return;
-              void renamePerson(id, name).then(() => {
-                setItems((current) =>
-                  current.map((item) => ({
-                    ...item,
-                    faces: item.faces.map((face) => (face.personId === personId ? { ...face, name } : face)),
-                  })),
-                );
-              }).catch(reportError);
-            }}
-            onMergePeople={(keepId, dropId) => {
-              const keep = numericSuffix(keepId, "person-");
-              const drop = numericSuffix(dropId, "person-");
-              if (keep == null || drop == null) return;
-              void mergePeople(keep, drop).then(() => {
-                setItems((current) =>
-                  current.map((item) => ({
-                    ...item,
-                    faces: item.faces.map((face) =>
-                      face.personId === dropId ? { ...face, personId: keepId } : face,
-                    ),
-                  })),
-                );
-              }).catch(reportError);
-            }}
-            onSplitFace={(faceId) => {
-              const id = numericSuffix(faceId, "face-");
-              if (id == null) return;
-              void splitFace(id).then((personId) => {
-                setItems((current) =>
-                  current.map((item) => ({
-                    ...item,
-                    faces: item.faces.map((face) =>
-                      face.id === faceId ? { ...face, personId: `person-${personId}`, name: null } : face,
-                    ),
-                  })),
-                );
-              }).catch(reportError);
-            }}
           />
         ) : (
           <MediaStage
@@ -2076,7 +1976,6 @@ export function Workspace() {
             onCopyPath={() => primary && copyItemPath(primary)}
             otherCopies={primaryCopies}
             onRevealCopy={revealCopy}
-            showFaces={settings.detect_faces}
             onReveal={() =>
               requireOriginal(primary, () => {
                 if (primary?.sourcePath) void revealPath(primary.sourcePath).catch(() => undefined);
@@ -2091,7 +1990,6 @@ export function Workspace() {
                   }
                 : undefined
             }
-            onPerson={(personId, name) => setFilters((current) => upsertFilter(current, { kind: "person", personId, name }))}
             onWriteXmp={() => {
               if (primary?.sourcePath) void writeXmp(primary.sourcePath).then((report) => setToast(report.wrote ? "Wrote XMP sidecar" : "Original is offline")).catch(reportError);
             }}
@@ -2118,7 +2016,6 @@ export function Workspace() {
           onCopyPath={() => primary && copyItemPath(primary)}
           otherCopies={primaryCopies}
           onRevealCopy={revealCopy}
-          showFaces={settings.detect_faces}
           onReveal={() =>
             requireOriginal(primary, () => {
               if (primary?.sourcePath) void revealPath(primary.sourcePath).catch(() => undefined);
@@ -2133,7 +2030,6 @@ export function Workspace() {
                 }
               : undefined
           }
-            onPerson={(personId, name) => setFilters((current) => upsertFilter(current, { kind: "person", personId, name }))}
             onWriteXmp={() => {
               if (primary?.sourcePath) void writeXmp(primary.sourcePath).then((report) => setToast(report.wrote ? "Wrote XMP sidecar" : "Original is offline")).catch(reportError);
             }}
@@ -2246,12 +2142,6 @@ export function Workspace() {
           onRelink={() => void relinkFromFolder()}
           healthLine={healthLine}
           ffmpegOk={ffmpegOk}
-          aliases={aliases}
-          people={peopleOptions}
-          onAliases={(next) => {
-            setAliases(next);
-            writePersonAliases(next);
-          }}
           onOpenLibrary={() => void openAnotherLibrary().catch(reportError)}
           onNewLibrary={() => void createLibrary().catch(reportError)}
           onExportTravel={() => void exportTravel().catch(reportError)}
@@ -2259,8 +2149,6 @@ export function Workspace() {
             if (blockIfLocked()) return;
             void rebuildPreviews().then(() => setToast("Rebuilding previews")).catch(reportError);
           }}
-          onClearFaces={() => void clearDetectedFaces()}
-          onScanFaces={() => void scanForFaces()}
           entitlement={entitlement}
           onActivate={handleActivate}
           onDeactivate={handleDeactivate}
@@ -2323,7 +2211,6 @@ export function Workspace() {
           onPrev={() => stepLightbox(-1)}
           onNext={() => stepLightbox(1)}
           autoPlay={slideshowPlay}
-          showFaces={settings.detect_faces}
           onJump={(id) => {
             setWantOriginal(false);
             lightboxIdRef.current = id;
@@ -2360,7 +2247,6 @@ export function Workspace() {
           comparePrevious={comparePrevious}
           onToggleCompare={() => setComparePrevious((current) => !current)}
           strip={burstStrip(lightboxPool, lightboxItem)}
-          onPerson={(personId, name) => setFilters((current) => upsertFilter(current, { kind: "person", personId, name }))}
           onMarkIn={(ms) => void saveMarks(lightboxItem, ms, lightboxItem.markOutMs ?? null)}
           onMarkOut={(ms) => void saveMarks(lightboxItem, lightboxItem.markInMs ?? null, ms)}
           onDownload={lightboxItem.originalOnline ? () => void downloadToComputer(lightboxItem.id) : undefined}

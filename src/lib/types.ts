@@ -119,23 +119,6 @@ export type LibraryHealth = {
 
 export type ViewId = "library" | "scan" | "storage";
 
-export type PersonInsight = {
-  id: number;
-  name: string | null;
-  faceCount: number;
-};
-
-export type FaceInsight = {
-  id: number;
-  mediaId: number;
-  personId: number;
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-  confidence: number;
-};
-
 export type LabelInsight = {
   mediaId: number;
   kind: string;
@@ -144,14 +127,12 @@ export type LabelInsight = {
 };
 
 export type InsightSnapshot = {
-  people: PersonInsight[];
-  faces: FaceInsight[];
   labels: LabelInsight[];
 };
 
 export type ConceptCluster = {
   id: number;
-  kind: "burst" | "semantic" | "person" | string;
+  kind: "burst" | "semantic" | string;
   label: string;
   summary: string | null;
   score: number;
@@ -203,7 +184,6 @@ export type Settings = {
   preview_max_edge: number;
   preview_jpeg_quality: number;
   vision_threads: number | null;
-  detect_faces: boolean;
 };
 
 export type BackupRule = {

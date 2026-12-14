@@ -27,7 +27,7 @@ const VIEWS: { id: ViewMode; label: string }[] = [
   { id: "compact", label: "Compact" },
   { id: "timeline", label: "Timeline" },
   { id: "map", label: "Map" },
-  { id: "insights", label: "AI Insights" },
+  { id: "insights", label: "Library" },
 ];
 
 const PRESETS: { id: LayoutPreset; label: string }[] = [

@@ -6,8 +6,8 @@
 mod concepts;
 
 use crate::models::{
-    AlbumRecord, ConceptIndex, ExifSnapshot, FaceRecord, InsightSnapshot, LabelRecord, MediaKind,
-    MediaRecord, PersonRecord, VideoProbe, VolumeRecord, WatchedRoot,
+    AlbumRecord, ConceptIndex, ExifSnapshot, InsightSnapshot, LabelRecord, MediaKind,
+    MediaRecord, VideoProbe, VolumeRecord, WatchedRoot,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use std::path::{Path, PathBuf};
@@ -184,23 +184,6 @@ impl Library {
     }
 
     // ---- backup ----
-
-    /// Remove every detected face and person cluster (local only).
-    pub fn clear_faces(&self) -> Result<(), DbError> {
-        let conn = self.lock()?;
-        conn.execute("DELETE FROM faces", [])?;
-        conn.execute("DELETE FROM people", [])?;
-        conn.execute("DELETE FROM clusters WHERE kind = 'person'", [])?;
-        Ok(())
-    }
-
-    /// Media ids that already have at least one detected face.
-    pub fn media_with_faces(&self) -> Result<std::collections::HashSet<i64>, DbError> {
-        let conn = self.lock()?;
-        let mut stmt = conn.prepare("SELECT DISTINCT media_id FROM faces")?;
-        let rows = stmt.query_map([], |row| row.get::<_, i64>(0))?;
-        Ok(rows.collect::<Result<std::collections::HashSet<_>, _>>()?)
-    }
 
     pub fn backup_rules(&self) -> Result<Vec<BackupRuleRow>, DbError> {
         let conn = self.lock()?;
@@ -487,43 +470,6 @@ impl Library {
         drop(conn);
         self.find_by_path(&virtual_path)?
             .ok_or_else(|| DbError::NotFound(virtual_path))
-    }
-
-    pub fn person_prototypes(&self) -> Result<Vec<(i64, Vec<f32>)>, DbError> {
-        let conn = self.lock()?;
-        let mut stmt = conn.prepare(
-            "SELECT person_id, embedding FROM faces WHERE person_id IS NOT NULL",
-        )?;
-        let mut grouped: std::collections::HashMap<i64, (Vec<f32>, usize)> =
-            std::collections::HashMap::new();
-        let rows = stmt.query_map([], |row| {
-            let person_id: i64 = row.get(0)?;
-            let blob: Vec<u8> = row.get(1)?;
-            Ok((person_id, blob_to_embedding(&blob)))
-        })?;
-        for row in rows {
-            let (person_id, embedding) = row?;
-            let entry = grouped.entry(person_id).or_insert_with(|| (vec![0.0; embedding.len()], 0));
-            if entry.0.len() != embedding.len() {
-                continue;
-            }
-            for (slot, value) in entry.0.iter_mut().zip(embedding) {
-                *slot += value;
-            }
-            entry.1 += 1;
-        }
-        Ok(grouped
-            .into_iter()
-            .filter_map(|(id, (mut sum, count))| {
-                if count == 0 {
-                    return None;
-                }
-                for value in &mut sum {
-                    *value /= count as f32;
-                }
-                Some((id, sum))
-            })
-            .collect())
     }
 
     pub fn with_transaction<T, F>(&self, op: F) -> Result<T, DbError>
@@ -1023,31 +969,8 @@ impl Library {
         rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
     }
 
-    pub fn face_embeddings(&self) -> Result<Vec<(i64, Vec<f32>)>, DbError> {
-        let conn = self.lock()?;
-        let mut stmt = conn.prepare(
-            "SELECT person_id, embedding FROM faces WHERE person_id IS NOT NULL",
-        )?;
-        let rows = stmt.query_map([], |row| {
-            let person_id: i64 = row.get(0)?;
-            let blob: Vec<u8> = row.get(1)?;
-            Ok((person_id, blob_to_embedding(&blob)))
-        })?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
-    }
-
-    pub fn create_person(&self, name: Option<&str>) -> Result<i64, DbError> {
-        let conn = self.lock()?;
-        conn.execute(
-            "INSERT INTO people (name, created_at) VALUES (?1, ?2)",
-            params![name, unix_now()],
-        )?;
-        Ok(conn.last_insert_rowid())
-    }
-
     pub fn clear_file_vision(&self, media_id: i64) -> Result<(), DbError> {
         let conn = self.lock()?;
-        conn.execute("DELETE FROM faces WHERE media_id = ?1", params![media_id])?;
         conn.execute("DELETE FROM media_labels WHERE media_id = ?1", params![media_id])?;
         conn.execute("DELETE FROM media_embeddings WHERE media_id = ?1", params![media_id])?;
         conn.execute("DELETE FROM media_captions WHERE media_id = ?1", params![media_id])?;
@@ -1083,27 +1006,6 @@ impl Library {
         rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
     }
 
-    pub fn insert_face(
-        &self,
-        media_id: i64,
-        person_id: i64,
-        x: f32,
-        y: f32,
-        width: f32,
-        height: f32,
-        confidence: f32,
-        embedding: &[f32],
-    ) -> Result<(), DbError> {
-        let blob = embedding_to_blob(embedding);
-        let conn = self.lock()?;
-        conn.execute(
-            "INSERT INTO faces (media_id, person_id, x, y, width, height, confidence, embedding)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![media_id, person_id, x, y, width, height, confidence, blob],
-        )?;
-        Ok(())
-    }
-
     pub fn replace_labels(&self, media_id: i64, labels: &[(String, String, f32)]) -> Result<(), DbError> {
         let conn = self.lock()?;
         for (kind, label, score) in labels {
@@ -1127,43 +1029,6 @@ impl Library {
 
     pub fn insights(&self) -> Result<InsightSnapshot, DbError> {
         let conn = self.lock()?;
-        let mut people_stmt = conn.prepare(
-            "SELECT p.id, p.name, COUNT(f.id)
-             FROM people p
-             LEFT JOIN faces f ON f.person_id = p.id
-             GROUP BY p.id
-             HAVING COUNT(f.id) > 0 OR p.name IS NOT NULL
-             ORDER BY COUNT(f.id) DESC, p.id",
-        )?;
-        let people = people_stmt
-            .query_map([], |row| {
-                Ok(PersonRecord {
-                    id: row.get(0)?,
-                    name: row.get(1)?,
-                    face_count: row.get(2)?,
-                })
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        let mut face_stmt = conn.prepare(
-            "SELECT id, media_id, person_id, x, y, width, height, confidence
-             FROM faces
-             WHERE person_id IS NOT NULL
-             ORDER BY id",
-        )?;
-        let faces = face_stmt
-            .query_map([], |row| {
-                Ok(FaceRecord {
-                    id: row.get(0)?,
-                    media_id: row.get(1)?,
-                    person_id: row.get(2)?,
-                    x: row.get(3)?,
-                    y: row.get(4)?,
-                    width: row.get(5)?,
-                    height: row.get(6)?,
-                    confidence: row.get(7)?,
-                })
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
         let mut label_stmt = conn.prepare(
             "SELECT media_id, kind, label, score FROM media_labels ORDER BY score DESC",
         )?;
@@ -1177,14 +1042,10 @@ impl Library {
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(InsightSnapshot {
-            people,
-            faces,
-            labels,
-        })
+        Ok(InsightSnapshot { labels })
     }
 
-    /// Rewrite `clusters`, `cluster_members`, and `media_captions` from faces and labels.
+    /// Rewrite `clusters`, `cluster_members`, and `media_captions` from labels.
     pub fn rebuild_concepts(&self) -> Result<(), DbError> {
         let mut conn = self.lock()?;
         concepts::write(&mut conn)
@@ -1195,55 +1056,6 @@ impl Library {
         let mut conn = self.lock()?;
         concepts::write(&mut conn)?;
         concepts::read(&conn)
-    }
-
-    pub fn rename_person(&self, id: i64, name: Option<&str>) -> Result<(), DbError> {
-        let conn = self.lock()?;
-        let changed = conn.execute(
-            "UPDATE people SET name = ?1 WHERE id = ?2",
-            params![name, id],
-        )?;
-        if changed == 0 {
-            return Err(DbError::NotFound(format!("person {id}")));
-        }
-        Ok(())
-    }
-
-    pub fn merge_people(&self, keep_id: i64, drop_id: i64) -> Result<(), DbError> {
-        if keep_id == drop_id {
-            return Ok(());
-        }
-        let conn = self.lock()?;
-        conn.execute(
-            "UPDATE faces SET person_id = ?1 WHERE person_id = ?2",
-            params![keep_id, drop_id],
-        )?;
-        conn.execute("DELETE FROM people WHERE id = ?1", params![drop_id])?;
-        Ok(())
-    }
-
-    pub fn split_face(&self, face_id: i64) -> Result<i64, DbError> {
-        let conn = self.lock()?;
-        let exists: Option<i64> = conn
-            .query_row(
-                "SELECT id FROM faces WHERE id = ?1",
-                params![face_id],
-                |row| row.get(0),
-            )
-            .optional()?;
-        if exists.is_none() {
-            return Err(DbError::NotFound(format!("face {face_id}")));
-        }
-        conn.execute(
-            "INSERT INTO people (name, created_at) VALUES (NULL, ?1)",
-            params![unix_now()],
-        )?;
-        let person_id = conn.last_insert_rowid();
-        conn.execute(
-            "UPDATE faces SET person_id = ?1 WHERE id = ?2",
-            params![person_id, face_id],
-        )?;
-        Ok(person_id)
     }
 
     pub fn origin_refcount(&self, disk: &str) -> Result<usize, DbError> {
@@ -1412,8 +1224,6 @@ fn migrate(conn: &Connection) -> Result<(), DbError> {
     if has_v3 == 0 {
         conn.execute_batch(
             "DELETE FROM media_embeddings;
-             DELETE FROM faces;
-             DELETE FROM people;
              DELETE FROM cluster_members;
              DELETE FROM clusters WHERE kind = 'person';
              UPDATE media_files SET vision_at = NULL;
@@ -1557,6 +1367,21 @@ fn migrate(conn: &Connection) -> Result<(), DbError> {
             [],
         )?;
     }
+    // v8: face detection was removed. Drop its tables and any person clusters.
+    let has_v8: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM schema_migrations WHERE version = 8",
+        [],
+        |row| row.get(0),
+    )?;
+    if has_v8 == 0 {
+        conn.execute_batch(
+            "DROP TABLE IF EXISTS faces;
+             DROP TABLE IF EXISTS people;
+             DELETE FROM clusters WHERE kind = 'person';
+             INSERT INTO schema_migrations (version, applied_at)
+             VALUES (8, CAST(strftime('%s', 'now') AS INTEGER));",
+        )?;
+    }
     Ok(())
 }
 
@@ -1629,7 +1454,7 @@ mod tests {
         let library = Library::open(dir.path().join("library.sqlite")).unwrap();
         let summary = library.summary().unwrap();
 
-        assert_eq!(summary.schema_version, 7);
+        assert_eq!(summary.schema_version, 8);
         assert_eq!(summary.media_count, 0);
         for column in [
             "file_path",
@@ -1650,7 +1475,7 @@ mod tests {
         }
 
         let again = Library::open(dir.path().join("library.sqlite")).unwrap();
-        assert_eq!(again.summary().unwrap().schema_version, 7);
+        assert_eq!(again.summary().unwrap().schema_version, 8);
     }
 
     #[test]
@@ -1849,78 +1674,7 @@ mod tests {
     }
 
     #[test]
-    fn faces_cluster_merge_and_split_without_touching_files() {
-        let dir = tempfile::tempdir().unwrap();
-        let library = Library::open(dir.path().join("library.sqlite")).unwrap();
-        library
-            .upsert_media(NewMedia {
-                file_path: "/photos/portrait.jpg",
-                content_hash: "abc",
-                file_size: 10,
-                created_at: None,
-                modified_at: 10,
-                media_kind: MediaKind::Image,
-                exif_json: None,
-                captured_at: Some(20),
-            volume_id: None,
-            relative_path: None,
-            })
-            .unwrap();
-        let media_id = library.list_media().unwrap()[0].id;
-        let first = library.create_person(Some("Bryce")).unwrap();
-        let second = library.create_person(None).unwrap();
-        library
-            .insert_face(media_id, first, 0.2, 0.1, 0.3, 0.4, 0.9, &[1.0, 0.0, 0.0, 0.0])
-            .unwrap();
-        library
-            .insert_face(media_id, second, 0.6, 0.2, 0.2, 0.3, 0.8, &[0.0, 1.0, 0.0, 0.0])
-            .unwrap();
-        library
-            .replace_labels(media_id, &[("pet".into(), "dog".into(), 0.7)])
-            .unwrap();
-        library
-            .upsert_embedding(media_id, &vec![0.0; crate::models::VISUAL_EMBEDDING_FLOATS])
-            .unwrap();
-        library.mark_vision(media_id).unwrap();
-
-        let snapshot = library.insights().unwrap();
-        assert_eq!(snapshot.people.len(), 2);
-        assert_eq!(snapshot.faces.len(), 2);
-        assert_eq!(snapshot.labels[0].label, "dog");
-        assert!(library.pending_vision().unwrap().is_empty());
-
-        let guest = snapshot
-            .faces
-            .iter()
-            .find(|face| face.person_id == second)
-            .unwrap();
-        let split = library.split_face(guest.id).unwrap();
-        assert_ne!(split, second);
-        library.merge_people(first, split).unwrap();
-        let after = library.insights().unwrap();
-        assert!(after.faces.iter().all(|face| face.person_id == first));
-        library.rename_person(first, Some("Bryce Hill")).unwrap();
-        assert_eq!(
-            library
-                .insights()
-                .unwrap()
-                .people
-                .iter()
-                .find(|person| person.id == first)
-                .unwrap()
-                .name
-                .as_deref(),
-            Some("Bryce Hill")
-        );
-
-        library
-            .remove_paths(&["/photos/portrait.jpg".into()])
-            .unwrap();
-        assert!(library.insights().unwrap().faces.is_empty());
-    }
-
-    #[test]
-    fn concept_tables_group_bursts_labels_people_and_captions() {
+    fn concept_tables_group_bursts_labels_and_captions() {
         let dir = tempfile::tempdir().unwrap();
         let library = Library::open(dir.path().join("library.sqlite")).unwrap();
         let shots = [

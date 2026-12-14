@@ -5,19 +5,15 @@
 //! beach, water, and lighthouse. Drone comes from the camera name. Weights
 //! stay on this machine after the first download.
 
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use image::imageops::FilterType;
-use image::{Rgb, RgbImage};
-use ndarray::Array4;
-use ort::session::Session;
-use ort::value::Tensor;
+use image::RgbImage;
 use thiserror::Error;
 
 use crate::db::{DbError, Library, VisionTarget};
-use crate::models::{AiSearchHit, ExifSnapshot, MediaKind};
+use crate::models::{AiSearchHit, ExifSnapshot};
 
 const INPUT: u32 = 640;
 const FACE_SCORE: f32 = 0.6;
@@ -84,22 +80,9 @@ pub fn warm_vision() -> Result<(), VisionError> {
 /// User override for the ONNX worker-thread count (0 = auto).
 static THREADS_OVERRIDE: AtomicUsize = AtomicUsize::new(0);
 
-/// Whether face detection/grouping runs. Off by default.
-static FACES_ENABLED: AtomicBool = AtomicBool::new(false);
-
 /// Apply the user's thread preference. `None` restores the auto default.
 pub fn apply_threads(threads: Option<usize>) {
     THREADS_OVERRIDE.store(threads.unwrap_or(0).min(32), Ordering::Relaxed);
-}
-
-/// Enable or disable face detection/grouping. When off, the face models are
-/// never loaded (so they are never downloaded either).
-pub fn apply_faces(enabled: bool) {
-    FACES_ENABLED.store(enabled, Ordering::Relaxed);
-}
-
-fn faces_enabled() -> bool {
-    FACES_ENABLED.load(Ordering::Relaxed)
 }
 
 fn worker_threads() -> usize {
@@ -113,15 +96,6 @@ fn worker_threads() -> usize {
     cores.saturating_sub(1).clamp(2, 6)
 }
 
-#[derive(Clone, Debug)]
-struct DetectedFace {
-    x: f32,
-    y: f32,
-    width: f32,
-    height: f32,
-    score: f32,
-    landmarks: [(f32, f32); 5],
-}
 
 #[derive(Clone, Debug)]
 struct Tag {
@@ -129,14 +103,6 @@ struct Tag {
     label: String,
     score: f32,
 }
-
-struct Heads<'a> {
-    cls: [&'a [f32]; 3],
-    obj: [&'a [f32]; 3],
-    bbox: [&'a [f32]; 3],
-    kps: [&'a [f32]; 3],
-}
-
 struct Engine;
 
 fn clip_engine<T>(op: impl FnOnce(&mut super::clip::Clip) -> Result<T, VisionError>) -> Result<T, VisionError> {
@@ -193,17 +159,6 @@ where
                 }
                 if let Err(error) = store_frame(library, target.id, &prepared.labels, &prepared.embedding) {
                     eprintln!("shelf index: could not store {}: {error}", target.file_path);
-                }
-                if faces_enabled()
-                    && let Some(image) = load_pixels(target)
-                {
-                    match assign_faces(library, target.id, &image) {
-                        Ok(count) if count > 0 => {
-                            eprintln!("shelf index: {count} face(s) on {}", target.file_path);
-                        }
-                        Err(error) => eprintln!("shelf index: faces skipped on {}: {error}", target.file_path),
-                        _ => {}
-                    }
                 }
             }
             Err(error) => {
@@ -281,42 +236,6 @@ fn note_person(labels: &mut Vec<(String, String, f32)>, embedding: &mut [f32]) {
     if slot < embedding.len() {
         embedding[slot] = embedding[slot].max(1.0);
     }
-}
-
-fn might_contain_person(image: &RgbImage) -> bool {
-    skin_ratio(image) >= 0.012
-}
-
-fn skin_ratio(image: &RgbImage) -> f32 {
-    let width = image.width();
-    let height = image.height();
-    if width == 0 || height == 0 {
-        return 0.0;
-    }
-    let step = (width.max(height) / 96).max(1);
-    let mut skin = 0.0;
-    let mut total = 0.0;
-    let mut y = 0;
-    while y < height {
-        let mut x = 0;
-        while x < width {
-            let pixel = image.get_pixel(x, y);
-            if is_skin(pixel[0] as f32, pixel[1] as f32, pixel[2] as f32) {
-                skin += 1.0;
-            }
-            total += 1.0;
-            x += step;
-        }
-        y += step;
-    }
-    if total == 0.0 { 0.0 } else { skin / total }
-}
-
-fn is_skin(red: f32, green: f32, blue: f32) -> bool {
-    let y = 0.299 * red + 0.587 * green + 0.114 * blue;
-    let cb = 128.0 - 0.168736 * red - 0.331264 * green + 0.5 * blue;
-    let cr = 128.0 + 0.5 * red - 0.418688 * green - 0.081312 * blue;
-    y > 80.0 && (77.0..135.0).contains(&cb) && (133.0..173.0).contains(&cr)
 }
 
 fn center_crop(image: &RgbImage) -> RgbImage {
@@ -443,425 +362,6 @@ impl Engine {
         super::clip::with_engine(threads, |_| Ok(()))?;
         Ok(Self)
     }
-}
-
-const YUNET: &str = "face_detection_yunet_2023mar.onnx";
-const SFACE: &str = "face_recognition_sface_2021dec.onnx";
-const YUNET_URL: &str =
-    "https://huggingface.co/opencv/face_detection_yunet/resolve/main/face_detection_yunet_2023mar.onnx";
-const SFACE_URL: &str =
-    "https://huggingface.co/opencv/face_recognition_sface/resolve/main/face_recognition_sface_2021dec.onnx";
-
-struct FaceSessions {
-    det: Session,
-    rec: Session,
-}
-
-fn face_sessions() -> Result<&'static Mutex<FaceSessions>, VisionError> {
-    static FACES: OnceLock<Mutex<FaceSessions>> = OnceLock::new();
-    if let Some(existing) = FACES.get() {
-        return Ok(existing);
-    }
-    super::clip::ensure_face_models(YUNET, YUNET_URL, SFACE, SFACE_URL)?;
-    let environment = environment()?;
-    let threads = worker_threads();
-    let det = session(environment, YUNET, threads)?;
-    let rec = session(environment, SFACE, threads.max(1))?;
-    let _ = FACES.set(Mutex::new(FaceSessions { det, rec }));
-    FACES.get().ok_or_else(|| VisionError::Decode("face engine".into()))
-}
-
-fn assign_faces(library: &Library, media_id: i64, image: &RgbImage) -> Result<usize, VisionError> {
-    if !might_contain_person(image) {
-        return Ok(0);
-    }
-    let Ok(lock) = face_sessions() else {
-        return Ok(0);
-    };
-    let mut guard = lock.lock().unwrap_or_else(|err| err.into_inner());
-    let faces = detect_faces(&mut guard.det, image)?;
-    if faces.is_empty() {
-        return Ok(0);
-    }
-    let mut known = library.person_prototypes().unwrap_or_default();
-    let mut stored = 0;
-    for face in faces {
-        let aligned = align_or_crop(image, &face);
-        let mut embedding = sface_embed(&mut guard.rec, &aligned)?;
-        l2_normalize(&mut embedding);
-        let person_id = match nearest(&embedding, &known) {
-            Some((id, score)) if score >= SAME_PERSON => id,
-            _ => {
-                let id = library.create_person(None).map_err(VisionError::Database)?;
-                known.push((id, embedding.clone()));
-                id
-            }
-        };
-        let width = image.width().max(1) as f32;
-        let height = image.height().max(1) as f32;
-        library
-            .insert_face(
-                media_id,
-                person_id,
-                (face.x / width).clamp(0.0, 1.0),
-                (face.y / height).clamp(0.0, 1.0),
-                (face.width / width).clamp(0.0, 1.0),
-                (face.height / height).clamp(0.0, 1.0),
-                face.score,
-                &embedding,
-            )
-            .map_err(VisionError::Database)?;
-        stored += 1;
-    }
-    Ok(stored)
-}
-
-/// Run the face pass over frames that don't have faces yet — used when face
-/// detection is turned on after a library was already indexed.
-pub fn scan_faces<F>(library: &Library, mut progress: F) -> Result<usize, VisionError>
-where
-    F: FnMut(usize, usize, &str),
-{
-    if !faces_enabled() {
-        return Ok(0);
-    }
-    let media = library.list_media().map_err(VisionError::Database)?;
-    let already = library.media_with_faces().map_err(VisionError::Database)?;
-    let pending: Vec<_> = media
-        .into_iter()
-        .filter(|record| !already.contains(&record.id))
-        .filter(|record| record.media_kind != MediaKind::Video || record.thumbnail_path.is_some())
-        .collect();
-    let total = pending.len();
-    let mut found = 0usize;
-    for (index, record) in pending.iter().enumerate() {
-        if super::catalog_control::canceled() {
-            break;
-        }
-        super::catalog_control::wait_if_paused();
-        progress(index, total, "Finding faces");
-        let target = VisionTarget {
-            id: record.id,
-            file_path: record.file_path.clone(),
-            thumbnail_path: record.thumbnail_path.clone(),
-            media_kind: record.media_kind.as_str().to_string(),
-            exif_json: None,
-        };
-        if let Some(image) = load_pixels(&target)
-            && let Ok(count) = assign_faces(library, record.id, &image)
-        {
-            found += count;
-        }
-    }
-    progress(total, total, "Finding faces");
-    Ok(found)
-}
-
-fn detect_faces(det: &mut Session, image: &RgbImage) -> Result<Vec<DetectedFace>, VisionError> {
-    let scaled = image::imageops::resize(image, INPUT, INPUT, FilterType::Triangle);
-    let tensor = Tensor::from_array(nchw(&scaled, true, |value, _| value))?;
-    let input = tensor_name(det, true, &["input"]);
-    let outputs = det.run(ort::inputs![input.as_str() => tensor])?;
-    let mut cls = [&[] as &[f32]; 3];
-    let mut obj = [&[] as &[f32]; 3];
-    let mut bbox = [&[] as &[f32]; 3];
-    let mut kps = [&[] as &[f32]; 3];
-    let mut extracted = Vec::new();
-    for (name, value) in outputs.iter() {
-        let Ok((_shape, data)) = value.try_extract_tensor::<f32>() else {
-            continue;
-        };
-        extracted.push((name.to_string(), data.to_vec()));
-    }
-    for (name, data) in &extracted {
-        let slot = if name.contains("8") && !name.contains("16") && !name.contains("32") {
-            0
-        } else if name.contains("16") {
-            1
-        } else if name.contains("32") {
-            2
-        } else {
-            continue;
-        };
-        let lower = name.to_ascii_lowercase();
-        if lower.contains("cls") {
-            cls[slot] = data.as_slice();
-        } else if lower.contains("obj") {
-            obj[slot] = data.as_slice();
-        } else if lower.contains("bbox") {
-            bbox[slot] = data.as_slice();
-        } else if lower.contains("kps") || lower.contains("key") {
-            kps[slot] = data.as_slice();
-        }
-    }
-    if cls.iter().any(|row| row.is_empty()) {
-        return Ok(Vec::new());
-    }
-    let mut faces = decode_yunet(
-        &Heads {
-            cls,
-            obj,
-            bbox,
-            kps,
-        },
-        FACE_SCORE,
-        FACE_NMS,
-    );
-    let scale_x = image.width() as f32 / INPUT as f32;
-    let scale_y = image.height() as f32 / INPUT as f32;
-    for face in &mut faces {
-        face.x *= scale_x;
-        face.y *= scale_y;
-        face.width *= scale_x;
-        face.height *= scale_y;
-        for point in &mut face.landmarks {
-            point.0 *= scale_x;
-            point.1 *= scale_y;
-        }
-    }
-    Ok(faces)
-}
-
-fn sface_embed(rec: &mut Session, image: &RgbImage) -> Result<Vec<f32>, VisionError> {
-    let sized = if image.width() == 112 && image.height() == 112 {
-        image.clone()
-    } else {
-        image::imageops::resize(image, 112, 112, FilterType::Triangle)
-    };
-    let tensor = Tensor::from_array(nchw(&sized, true, |value, _| (value - 127.5) / 128.0))?;
-    let input = tensor_name(rec, true, &["data", "input"]);
-    let out = tensor_name(rec, false, &["fc1", "output"]);
-    let outputs = rec.run(ort::inputs![input.as_str() => tensor])?;
-    let (_shape, data) = outputs[out.as_str()].try_extract_tensor::<f32>()?;
-    Ok(data.to_vec())
-}
-
-fn tensor_name(session: &Session, input: bool, hints: &[&str]) -> String {
-    let names: Vec<String> = if input {
-        session.inputs().iter().map(|item| item.name().to_string()).collect()
-    } else {
-        session.outputs().iter().map(|item| item.name().to_string()).collect()
-    };
-    for hint in hints {
-        if let Some(name) = names.iter().find(|name| name.eq_ignore_ascii_case(hint) || name.contains(hint)) {
-            return name.clone();
-        }
-    }
-    names.into_iter().next().unwrap_or_else(|| "input".into())
-}
-
-struct Classified {
-    tags: Vec<Tag>,
-    probabilities: Vec<f32>,
-}
-
-fn environment() -> Result<&'static ort::environment::Environment, VisionError> {
-    static ENV: OnceLock<ort::environment::Environment> = OnceLock::new();
-    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    if let Some(existing) = ENV.get() {
-        return Ok(existing);
-    }
-    let _guard = LOCK.lock().unwrap_or_else(|err| err.into_inner());
-    if let Some(existing) = ENV.get() {
-        return Ok(existing);
-    }
-    let built = ort::init().with_name("shelf").build()?;
-    let _ = ENV.set(built);
-    Ok(ENV.get().expect("vision environment"))
-}
-
-fn session(
-    environment: &ort::environment::Environment,
-    file_name: &str,
-    threads: usize,
-) -> Result<Session, VisionError> {
-    let path = model_path(file_name);
-    if !path.is_file() {
-        return Err(VisionError::MissingModel(path.display().to_string()));
-    }
-    Ok(Session::builder(environment)?
-        .with_intra_threads(threads)
-        .map_err(ort::Error::from)?
-        .commit_from_file(path)?)
-}
-
-fn model_path(file_name: &str) -> PathBuf {
-    let mut candidates = Vec::new();
-    if let Ok(dir) = std::env::var("SHELF_MODELS") {
-        candidates.push(PathBuf::from(dir).join(file_name));
-    }
-    candidates.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("models").join(file_name));
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            for relative in ["models", "resources/models", "../Resources/models", "../resources/models"] {
-                candidates.push(dir.join(relative).join(file_name));
-            }
-        }
-    }
-    candidates
-        .into_iter()
-        .find(|path| path.is_file())
-        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("models").join(file_name))
-}
-
-fn nchw(image: &RgbImage, bgr: bool, map: impl Fn(f32, usize) -> f32) -> Array4<f32> {
-    let width = image.width() as usize;
-    let height = image.height() as usize;
-    let mut tensor = Array4::<f32>::zeros((1, 3, height, width));
-    for y in 0..height {
-        for x in 0..width {
-            let pixel = image.get_pixel(x as u32, y as u32);
-            let channels = if bgr {
-                [pixel[2], pixel[1], pixel[0]]
-            } else {
-                [pixel[0], pixel[1], pixel[2]]
-            };
-            for (channel, value) in channels.into_iter().enumerate() {
-                tensor[[0, channel, y, x]] = map(value as f32, channel);
-            }
-        }
-    }
-    tensor
-}
-
-fn decode_yunet(heads: &Heads<'_>, score_threshold: f32, nms_threshold: f32) -> Vec<DetectedFace> {
-    let mut faces = Vec::new();
-    for (level, stride) in STRIDES.iter().copied().enumerate() {
-        let cols = INPUT / stride;
-        let rows = INPUT / stride;
-        let cls = heads.cls[level];
-        let obj = heads.obj[level];
-        let bbox = heads.bbox[level];
-        let kps = heads.kps[level];
-        for row in 0..rows {
-            for col in 0..cols {
-                let index = (row * cols + col) as usize;
-                let class = cls.get(index).copied().unwrap_or(0.0).clamp(0.0, 1.0);
-                let objectness = obj.get(index).copied().unwrap_or(0.0).clamp(0.0, 1.0);
-                let score = (class * objectness).sqrt();
-                if score < score_threshold {
-                    continue;
-                }
-                let base = index * 4;
-                if bbox.len() < base + 4 || kps.len() < index * 10 + 10 {
-                    continue;
-                }
-                let center_x = (col as f32 + bbox[base]) * stride as f32;
-                let center_y = (row as f32 + bbox[base + 1]) * stride as f32;
-                let width = bbox[base + 2].exp() * stride as f32;
-                let height = bbox[base + 3].exp() * stride as f32;
-                let mut landmarks = [(0.0, 0.0); 5];
-                for point in 0..5 {
-                    landmarks[point] = (
-                        (kps[index * 10 + point * 2] + col as f32) * stride as f32,
-                        (kps[index * 10 + point * 2 + 1] + row as f32) * stride as f32,
-                    );
-                }
-                faces.push(DetectedFace {
-                    x: center_x - width / 2.0,
-                    y: center_y - height / 2.0,
-                    width,
-                    height,
-                    score,
-                    landmarks,
-                });
-            }
-        }
-    }
-    nms(&mut faces, nms_threshold);
-    faces
-}
-
-fn nms(faces: &mut Vec<DetectedFace>, threshold: f32) {
-    faces.sort_by(|left, right| right.score.partial_cmp(&left.score).unwrap_or(std::cmp::Ordering::Equal));
-    let mut kept = Vec::new();
-    for face in faces.drain(..) {
-        if kept.iter().any(|other: &DetectedFace| iou(&face, other) > threshold) {
-            continue;
-        }
-        kept.push(face);
-        if kept.len() == 8 {
-            break;
-        }
-    }
-    *faces = kept;
-}
-
-fn iou(left: &DetectedFace, right: &DetectedFace) -> f32 {
-    let x1 = left.x.max(right.x);
-    let y1 = left.y.max(right.y);
-    let x2 = (left.x + left.width).min(right.x + right.width);
-    let y2 = (left.y + left.height).min(right.y + right.height);
-    let inter = (x2 - x1).max(0.0) * (y2 - y1).max(0.0);
-    let union = left.width * left.height + right.width * right.height - inter;
-    if union <= 0.0 { 0.0 } else { inter / union }
-}
-
-fn align_or_crop(image: &RgbImage, face: &DetectedFace) -> RgbImage {
-    let right = face.landmarks[0];
-    let left = face.landmarks[1];
-    let src_dx = left.0 - right.0;
-    let src_dy = left.1 - right.1;
-    let src_len = (src_dx * src_dx + src_dy * src_dy).sqrt();
-    if src_len < 4.0 {
-        return crop_resize(image, face.x, face.y, face.width, face.height);
-    }
-    let dst_dx = LEFT_EYE.0 - RIGHT_EYE.0;
-    let dst_dy = LEFT_EYE.1 - RIGHT_EYE.1;
-    let dst_len = (dst_dx * dst_dx + dst_dy * dst_dy).sqrt();
-    let scale = src_len / dst_len;
-    let angle = src_dy.atan2(src_dx) - dst_dy.atan2(dst_dx);
-    let (sin, cos) = angle.sin_cos();
-    let mut aligned = RgbImage::new(112, 112);
-    for y in 0..112 {
-        for x in 0..112 {
-            let dx = (x as f32 - RIGHT_EYE.0) * scale;
-            let dy = (y as f32 - RIGHT_EYE.1) * scale;
-            let sample_x = right.0 + dx * cos - dy * sin;
-            let sample_y = right.1 + dx * sin + dy * cos;
-            aligned.put_pixel(x, y, Rgb(sample_rgb(image, sample_x, sample_y)));
-        }
-    }
-    aligned
-}
-
-fn crop_resize(image: &RgbImage, x: f32, y: f32, width: f32, height: f32) -> RgbImage {
-    let x0 = (x - width * 0.15).clamp(0.0, image.width().saturating_sub(1) as f32);
-    let y0 = (y - height * 0.15).clamp(0.0, image.height().saturating_sub(1) as f32);
-    let x1 = (x + width * 1.15).clamp(x0 + 1.0, image.width() as f32);
-    let y1 = (y + height * 1.15).clamp(y0 + 1.0, image.height() as f32);
-    let crop = image::imageops::crop_imm(
-        image,
-        x0 as u32,
-        y0 as u32,
-        (x1 - x0) as u32,
-        (y1 - y0) as u32,
-    )
-    .to_image();
-    image::imageops::resize(&crop, 112, 112, FilterType::Triangle)
-}
-
-fn sample_rgb(image: &RgbImage, x: f32, y: f32) -> [u8; 3] {
-    if x < 0.0 || y < 0.0 || x >= image.width() as f32 - 1.0 || y >= image.height() as f32 - 1.0 {
-        return [0, 0, 0];
-    }
-    let x0 = x.floor() as u32;
-    let y0 = y.floor() as u32;
-    let tx = x - x0 as f32;
-    let ty = y - y0 as f32;
-    let p00 = image.get_pixel(x0, y0);
-    let p10 = image.get_pixel(x0 + 1, y0);
-    let p01 = image.get_pixel(x0, y0 + 1);
-    let p11 = image.get_pixel(x0 + 1, y0 + 1);
-    let mut out = [0; 3];
-    for channel in 0..3 {
-        let value = p00[channel] as f32 * (1.0 - tx) * (1.0 - ty)
-            + p10[channel] as f32 * tx * (1.0 - ty)
-            + p01[channel] as f32 * (1.0 - tx) * ty
-            + p11[channel] as f32 * tx * ty;
-        out[channel] = value.round().clamp(0.0, 255.0) as u8;
-    }
-    out
 }
 
 pub fn l2_normalize(values: &mut [f32]) {
@@ -1408,6 +908,7 @@ fn dedupe_tags(tags: Vec<Tag>) -> Vec<Tag> {
 #[cfg(test)]
 mod tests {
     use super::super::vocab::query_embedding;
+    use image::Rgb;
     use super::*;
 
     #[test]
@@ -1418,29 +919,6 @@ mod tests {
         assert!(close.1 >= SAME_PERSON);
         let far = nearest(&[0.0, 1.0, 0.0], &known).unwrap();
         assert!(far.1 < SAME_PERSON);
-    }
-
-    #[test]
-    fn yunet_decode_keeps_a_confident_cell() {
-        let cells = (INPUT / 32) * (INPUT / 32);
-        let mut cls = vec![0.0; cells as usize];
-        let mut obj = vec![0.0; cells as usize];
-        let mut bbox = vec![0.0; cells as usize * 4];
-        let kps = vec![0.0; cells as usize * 10];
-        let index = (10 * (INPUT / 32) + 10) as usize;
-        cls[index] = 1.0;
-        obj[index] = 1.0;
-        bbox[index * 4 + 2] = 2.0_f32.ln();
-        bbox[index * 4 + 3] = 2.0_f32.ln();
-        let heads = Heads {
-            cls: [&[], &[], &cls],
-            obj: [&[], &[], &obj],
-            bbox: [&[], &[], &bbox],
-            kps: [&[], &[], &kps],
-        };
-        let faces = decode_yunet(&heads, 0.5, 0.3);
-        assert_eq!(faces.len(), 1);
-        assert!(faces[0].width > 10.0);
     }
 
     #[test]
@@ -1480,29 +958,6 @@ mod tests {
         assert!(tower.iter().any(|tag| tag.label == "lighthouse"));
         let hall = tags_for_class(483, 0.4);
         assert!(hall.iter().any(|tag| tag.label == "architecture"));
-    }
-
-    #[test]
-    fn open_landscape_skips_faces_and_a_portrait_does_not() {
-        let mut water = RgbImage::new(80, 48);
-        for pixel in water.pixels_mut() {
-            *pixel = Rgb([60, 140, 210]);
-        }
-        assert!(
-            !might_contain_person(&water),
-            "skin ratio {}",
-            skin_ratio(&water)
-        );
-
-        let mut portrait = RgbImage::new(80, 48);
-        for pixel in portrait.pixels_mut() {
-            *pixel = Rgb([214, 164, 132]);
-        }
-        assert!(
-            might_contain_person(&portrait),
-            "skin ratio {}",
-            skin_ratio(&portrait)
-        );
     }
 
     #[test]

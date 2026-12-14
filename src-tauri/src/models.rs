@@ -211,29 +211,6 @@ pub struct LibrarySummary {
     pub columns: Vec<String>,
 }
 
-/// A named or still-unnamed person cluster.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PersonRecord {
-    pub id: i64,
-    pub name: Option<String>,
-    pub face_count: i64,
-}
-
-/// A face box in normalized image coordinates, without the embedding.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct FaceRecord {
-    pub id: i64,
-    pub media_id: i64,
-    pub person_id: i64,
-    pub x: f32,
-    pub y: f32,
-    pub width: f32,
-    pub height: f32,
-    pub confidence: f32,
-}
-
 /// A pet, wildlife, or scene tag written by the local vision pass.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -260,16 +237,14 @@ pub struct AiSearchHit {
     pub label: String,
 }
 
-/// People, faces, and subject tags for the open library.
+/// Subject tags for the open library.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InsightSnapshot {
-    pub people: Vec<PersonRecord>,
-    pub faces: Vec<FaceRecord>,
     pub labels: Vec<LabelRecord>,
 }
 
-/// A burst, semantic group, or person cluster stored in `clusters`.
+/// A burst or semantic group stored in `clusters`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConceptCluster {
@@ -278,7 +253,6 @@ pub struct ConceptCluster {
     pub label: String,
     pub summary: Option<String>,
     pub score: f32,
-    /// `people.id` when `kind` is `person`.
     pub source_id: Option<i64>,
     pub media_ids: Vec<i64>,
 }

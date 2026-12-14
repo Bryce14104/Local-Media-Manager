@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { formatBytes } from "../../lib/format";
 import type { ConceptIndex } from "../../lib/types";
 import { libraryOverview, presentConcepts, type InsightGroup, type LibraryBucket } from "../../studio/concepts";
 import type { StudioItem } from "../../studio/types";
@@ -11,53 +12,24 @@ type Props = {
   pending: boolean;
   onOpen: (id: string) => void;
   onShowFrames: (ids: string[], label: string) => void;
-  onShowSubject: (value: string) => void;
-  onShowPerson?: (personId: string, name: string) => void;
-  onRenamePerson?: (personId: string, name: string) => void;
-  onMergePeople?: (keepId: string, dropId: string) => void;
-  onSplitFace?: (faceId: string) => void;
-  showPeople?: boolean;
 };
 
 type Focus = { type: "burst"; id: string } | { type: "bucket"; id: string };
 
-export function InsightsView({
-  items,
-  index,
-  pending,
-  onOpen,
-  onShowFrames,
-  onShowSubject,
-  onShowPerson,
-  onRenamePerson,
-  onMergePeople,
-  onSplitFace,
-  showPeople = true,
-}: Props) {
+export function InsightsView({ items, index, pending, onOpen, onShowFrames }: Props) {
   const [query, setQuery] = useState("");
   const [focus, setFocus] = useState<Focus | null>(null);
-  const [pickedPeople, setPickedPeople] = useState<string[]>([]);
-  const [nameDraft, setNameDraft] = useState("");
-  const people = useMemo(() => {
-    const map = new Map<string, { id: string; name: string; items: StudioItem[] }>();
-    for (const item of items) {
-      for (const face of item.faces) {
-        const name = face.name?.trim() || "Unnamed person";
-        const current = map.get(face.personId) ?? { id: face.personId, name, items: [] };
-        if (!current.items.some((row) => row.id === item.id)) current.items.push(item);
-        current.name = face.name?.trim() || current.name;
-        map.set(face.personId, current);
-      }
-    }
-    return [...map.values()].sort((left, right) => right.items.length - left.items.length);
-  }, [items]);
-  const selectedPerson = people.find((row) => row.id === pickedPeople[0]) ?? null;
-  useEffect(() => {
-    setNameDraft(selectedPerson?.name ?? "");
-  }, [selectedPerson?.id, selectedPerson?.name]);
   const trips = useMemo(() => tripGroups(items), [items]);
   const presented = useMemo(() => (pending ? null : presentConcepts(items, index)), [items, index, pending]);
   const overview = useMemo(() => (pending ? null : libraryOverview(items)), [items, pending]);
+  const totalBytes = useMemo(() => items.reduce((sum, item) => sum + item.fileSize, 0), [items]);
+  const range = useMemo(() => {
+    const times = items
+      .map((item) => Date.parse(item.capturedAt))
+      .filter((time) => Number.isFinite(time));
+    if (times.length === 0) return null;
+    return { first: Math.min(...times), last: Math.max(...times) };
+  }, [items]);
 
   const filtered = useMemo(() => {
     if (!presented || !overview) return null;
@@ -96,7 +68,6 @@ export function InsightsView({
 
   const active = resolveFocus(filtered, focus);
   const visibleCount =
-    (showPeople ? people.length : 0) +
     trips.length +
     filtered.bursts.length +
     filtered.cameras.length +
@@ -105,10 +76,6 @@ export function InsightsView({
     filtered.months.length;
 
   function reveal(target: { kind: string; raw: string; label: string; items: StudioItem[] }) {
-    if (target.kind === "scene") {
-      onShowSubject(target.raw);
-      return;
-    }
     onShowFrames(
       target.items.map((item) => item.id),
       target.label,
@@ -120,10 +87,10 @@ export function InsightsView({
       <header className="border-b border-line px-4 py-3">
         <div className="flex flex-wrap items-center gap-3">
           <div className="min-w-0">
-            <h1 className="text-sm font-medium tracking-wide">AI Insights</h1>
+            <h1 className="text-sm font-medium tracking-wide">Library</h1>
             <p className="text-[11px] text-mute">
-              {items.length} files · {overview.cameras.length} cameras · {overview.videos} videos · {overview.geotagged}{" "}
-              with GPS
+              {items.length} files · {formatBytes(totalBytes)}
+              {range ? ` · ${shortDate(range.first)} → ${shortDate(range.last)}` : ""}
             </p>
           </div>
           <label className="ml-auto w-full sm:w-72">
@@ -131,17 +98,18 @@ export function InsightsView({
             <input
               value={query}
               onChange={(event) => setQuery(event.target.value)}
-              placeholder="Search cameras, scenes, folders"
+              placeholder="Search cameras, folders, months"
               className="w-full rounded-full border border-line bg-card px-3 py-1.5 text-sm outline-none placeholder:text-mute focus:border-teal"
             />
           </label>
         </div>
-        <dl className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-5">
+        <dl className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-6">
+          <Stat label="Files" value={items.length} />
+          <Stat label="Size" value={formatBytes(totalBytes)} />
           <Stat label="Stills" value={overview.stills} />
+          <Stat label="Videos" value={overview.videos} />
           <Stat label="RAW" value={overview.raw} />
           <Stat label="Rated" value={overview.rated} />
-          <Stat label="Scenes" value={overview.scenes.length} />
-          <Stat label="Folders" value={overview.folders.length} />
         </dl>
       </header>
 
@@ -152,7 +120,7 @@ export function InsightsView({
             body={
               query.trim()
                 ? `Nothing matches “${query.trim()}”.`
-                : "Add media and Shelf will group bursts, cameras, scenes, and folders here."
+                : "Add media and Shelf will group trips, bursts, cameras, and folders here."
             }
           />
         ) : (
@@ -167,99 +135,6 @@ export function InsightsView({
               />
             ) : null}
 
-            {showPeople && people.length > 0 ? (
-              <Section
-                title="People"
-                hint="Click a face group, give it a name, then search by that name."
-                count={people.length}
-              >
-                <Row>
-                  {people.map((person) => (
-                    <GroupCard
-                      key={person.id}
-                      pressed={pickedPeople.includes(person.id)}
-                      items={person.items}
-                      label={person.name}
-                      summary={`${person.items.length} photos`}
-                      onClick={() => {
-                        setPickedPeople((current) =>
-                          current.includes(person.id)
-                            ? current.filter((id) => id !== person.id)
-                            : [...current, person.id].slice(-2),
-                        );
-                      }}
-                    />
-                  ))}
-                </Row>
-                {onRenamePerson && selectedPerson ? (
-                  <div className="mt-3 flex flex-wrap items-center gap-2 rounded-xl border border-line bg-raised/50 px-3 py-2">
-                    <span className="text-xs text-mute">Name this person</span>
-                    <input
-                      value={nameDraft}
-                      onChange={(event) => setNameDraft(event.target.value)}
-                      onKeyDown={(event) => {
-                        if (event.key === "Enter" && nameDraft.trim()) {
-                          onRenamePerson(selectedPerson.id, nameDraft.trim());
-                        }
-                      }}
-                      placeholder="e.g. Mum"
-                      className="min-w-0 flex-1 rounded-lg border border-line bg-studio px-2 py-1 text-xs outline-none focus:border-teal"
-                    />
-                    <button
-                      type="button"
-                      disabled={!nameDraft.trim()}
-                      onClick={() => onRenamePerson(selectedPerson.id, nameDraft.trim())}
-                      className="rounded-full bg-teal px-3 py-1 text-xs font-medium text-teal-ink disabled:opacity-40"
-                    >
-                      Save name
-                    </button>
-                  </div>
-                ) : (
-                  <p className="mt-2 text-xs text-mute">Pick a face group above to name it.</p>
-                )}
-                <div className="mt-2 flex flex-wrap gap-2">
-                  {onShowPerson && pickedPeople[0] ? (
-                    <button
-                      type="button"
-                      className="text-xs text-mute hover:text-foam"
-                      onClick={() => {
-                        const person = people.find((row) => row.id === pickedPeople[0]);
-                        if (person) onShowPerson(person.id, person.name);
-                      }}
-                    >
-                      Show in library
-                    </button>
-                  ) : null}
-                  {onMergePeople && pickedPeople.length === 2 ? (
-                    <button
-                      type="button"
-                      className="text-xs text-mute hover:text-foam"
-                      onClick={() => {
-                        const keep = pickedPeople[0];
-                        const drop = pickedPeople[1];
-                        if (keep && drop) onMergePeople(keep, drop);
-                        setPickedPeople([]);
-                      }}
-                    >
-                      Merge selected
-                    </button>
-                  ) : null}
-                  {onSplitFace && pickedPeople[0] ? (
-                    <button
-                      type="button"
-                      className="text-xs text-mute hover:text-foam"
-                      onClick={() => {
-                        const person = people.find((row) => row.id === pickedPeople[0]);
-                        const face = person?.items.flatMap((item) => item.faces).find((mark) => mark.personId === person.id);
-                        if (face) onSplitFace(face.id);
-                      }}
-                    >
-                      Split one face
-                    </button>
-                  ) : null}
-                </div>
-              </Section>
-            ) : null}
 
             {trips.length > 0 ? (
               <Section title="Trips" hint="GPS clusters a day or two apart" count={trips.length}>
@@ -299,18 +174,6 @@ export function InsightsView({
               </Section>
             ) : null}
 
-            {filtered.scenes.length > 0 ? (
-              <Section title="Scenes" hint="What the local vision model tagged in the roll" count={filtered.scenes.length}>
-                <ChipRow
-                  buckets={filtered.scenes}
-                  selectedId={focus?.type === "bucket" ? focus.id : null}
-                  onSelect={(id) =>
-                    setFocus((current) => (current?.type === "bucket" && current.id === id ? null : { type: "bucket", id }))
-                  }
-                />
-              </Section>
-            ) : null}
-
             {filtered.cameras.length > 0 ? (
               <Section title="Cameras" hint="Jump to every frame from a body" count={filtered.cameras.length}>
                 <Row>
@@ -345,8 +208,8 @@ export function InsightsView({
             ) : null}
 
             {filtered.months.length > 0 ? (
-              <Section title="Months" hint="Capture time" count={filtered.months.length}>
-                <ChipRow
+              <Section title="Timeline" hint="Frames captured per month" count={filtered.months.length}>
+                <Timeline
                   buckets={filtered.months}
                   selectedId={focus?.type === "bucket" ? focus.id : null}
                   onSelect={(id) =>
@@ -362,11 +225,61 @@ export function InsightsView({
   );
 }
 
-function Stat({ label, value }: { label: string; value: number }) {
+function Stat({ label, value }: { label: string; value: number | string }) {
   return (
     <div className="rounded-xl border border-line bg-card px-3 py-2">
       <dt className="text-[10px] uppercase tracking-[0.14em] text-mute">{label}</dt>
       <dd className="font-mono text-sm">{value}</dd>
+    </div>
+  );
+}
+
+function shortDate(ms: number): string {
+  return new Date(ms).toLocaleDateString(undefined, { year: "numeric", month: "short" });
+}
+
+function shortMonth(raw: string): string {
+  const [year, month] = raw.split("-");
+  const index = Number(month) - 1;
+  const names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  if (!year || Number.isNaN(index) || !names[index]) return raw;
+  return `${names[index]} ’${year.slice(2)}`;
+}
+
+function Timeline({
+  buckets,
+  selectedId,
+  onSelect,
+}: {
+  buckets: LibraryBucket[];
+  selectedId: string | null;
+  onSelect: (id: string) => void;
+}) {
+  const ordered = [...buckets].sort((left, right) => left.raw.localeCompare(right.raw));
+  const max = Math.max(1, ...ordered.map((bucket) => bucket.items.length));
+  return (
+    <div className="flex items-end gap-1 overflow-x-auto pb-1">
+      {ordered.map((bucket) => {
+        const height = Math.max(8, Math.round((bucket.items.length / max) * 104));
+        return (
+          <button
+            key={bucket.id}
+            type="button"
+            title={`${bucket.label} · ${bucket.summary}`}
+            onClick={() => onSelect(bucket.id)}
+            className={`flex w-11 shrink-0 flex-col items-center gap-1 rounded-lg px-1 pt-1 transition ${
+              selectedId === bucket.id ? "bg-teal/15" : "hover:bg-raised"
+            }`}
+          >
+            <span className="font-mono text-[10px] text-mute">{bucket.items.length}</span>
+            <span
+              className={`w-full rounded-t ${selectedId === bucket.id ? "bg-teal" : "bg-teal/60"}`}
+              style={{ height }}
+            />
+            <span className="text-[9px] text-mute">{shortMonth(bucket.raw)}</span>
+          </button>
+        );
+      })}
     </div>
   );
 }

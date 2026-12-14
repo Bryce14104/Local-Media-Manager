@@ -279,22 +279,6 @@ pub fn list_concepts(state: State<'_, Library>) -> Result<crate::models::Concept
 }
 
 #[tauri::command]
-pub fn rename_person(id: i64, name: Option<String>, state: State<'_, Library>) -> Result<(), String> {
-    let trimmed = name.as_deref().map(str::trim).filter(|value| !value.is_empty());
-    state.rename_person(id, trimmed).map_err(|err| err.to_string())
-}
-
-#[tauri::command]
-pub fn merge_people(keep_id: i64, drop_id: i64, state: State<'_, Library>) -> Result<(), String> {
-    state.merge_people(keep_id, drop_id).map_err(|err| err.to_string())
-}
-
-#[tauri::command]
-pub fn split_face(face_id: i64, state: State<'_, Library>) -> Result<i64, String> {
-    state.split_face(face_id).map_err(|err| err.to_string())
-}
-
-#[tauri::command]
 pub fn set_rating(
     path: String,
     rating: Option<u8>,
@@ -622,31 +606,6 @@ pub fn set_settings(
 #[tauri::command]
 pub fn backup_status(state: State<'_, Library>) -> Result<services::BackupStatus, String> {
     Ok(services::backup_status(&state))
-}
-
-#[tauri::command]
-pub fn clear_faces(state: State<'_, Library>) -> Result<(), String> {
-    state.clear_faces().map_err(|err| err.to_string())
-}
-
-#[tauri::command]
-pub async fn scan_faces(
-    state: State<'_, Library>,
-    app: AppHandle,
-) -> Result<usize, String> {
-    let library = Library::clone(&*state);
-    let progress_app = app.clone();
-    let result = async_runtime::spawn_blocking(move || {
-        services::scan_faces(&library, |done, total, label| {
-            emit_progress(&progress_app, "faces", done, total, label);
-        })
-        .map_err(|err| err.to_string())
-    })
-    .await
-    .map_err(|err| err.to_string())?;
-    // Clear the progress readout (the frontend resets on a "done" phase).
-    emit_progress(&app, "done", 1, 1, "Catalog ready");
-    result
 }
 
 #[tauri::command]

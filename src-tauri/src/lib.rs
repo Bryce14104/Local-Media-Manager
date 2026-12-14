@@ -67,17 +67,15 @@ pub fn run() {
                 }
             }
             // CLIP weights download here on first launch if they were not bundled.
-            // A failure must not stop the app from opening — vision features simply
-            // stay unavailable until the models can be fetched.
+            // Load them in the background so the window opens immediately.
             unsafe { std::env::set_var("SHELF_MODELS", &cache) };
             services::apply_settings(&services::load_settings(&library));
-            if let Err(error) = services::warm_vision() {
-                eprintln!("shelf index: vision unavailable: {error}");
-            }
+            std::thread::spawn(move || {
+                if let Err(error) = services::warm_vision() {
+                    eprintln!("shelf index: vision unavailable: {error}");
+                }
+            });
             services::sync_volumes(&library);
-            if let Ok(mut media) = library.list_media() {
-                services::hydrate_origins(&library, &mut media);
-            }
             app.manage(library.clone());
             commands::spawn_catalog_jobs(library, app.handle().clone());
             Ok(())
@@ -98,9 +96,6 @@ pub fn run() {
             commands::delete_media,
             commands::list_insights,
             commands::list_concepts,
-            commands::rename_person,
-            commands::merge_people,
-            commands::split_face,
             commands::read_media,
             commands::set_color,
             commands::set_rotation,
@@ -142,8 +137,6 @@ pub fn run() {
             commands::get_settings,
             commands::set_settings,
             commands::backup_status,
-            commands::clear_faces,
-            commands::scan_faces,
             commands::set_backup_destination,
             commands::save_backup_rule,
             commands::remove_backup_rule,

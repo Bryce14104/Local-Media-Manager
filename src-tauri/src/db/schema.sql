@@ -123,29 +123,6 @@ CREATE TABLE IF NOT EXISTS album_members (
     PRIMARY KEY (album_id, media_id)
 );
 
--- A person cluster. `name` stays NULL until someone names the cluster.
-CREATE TABLE IF NOT EXISTS people (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    name TEXT,
-    created_at INTEGER NOT NULL
-);
-
--- One detected face. The embedding is 128 little-endian f32 values from SFace.
-CREATE TABLE IF NOT EXISTS faces (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    media_id INTEGER NOT NULL REFERENCES media_files(id) ON DELETE CASCADE,
-    person_id INTEGER REFERENCES people(id) ON DELETE SET NULL,
-    x REAL NOT NULL,
-    y REAL NOT NULL,
-    width REAL NOT NULL,
-    height REAL NOT NULL,
-    confidence REAL NOT NULL,
-    embedding BLOB NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_faces_media_id ON faces (media_id);
-CREATE INDEX IF NOT EXISTS idx_faces_person_id ON faces (person_id);
-
 -- Subject and scene tags. kind is pet, wildlife, animal, scene, or object.
 CREATE TABLE IF NOT EXISTS media_labels (
     media_id INTEGER NOT NULL REFERENCES media_files(id) ON DELETE CASCADE,

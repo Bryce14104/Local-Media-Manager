@@ -6,7 +6,6 @@ export const DEFAULT_SETTINGS: Settings = {
   preview_max_edge: 1600,
   preview_jpeg_quality: 80,
   vision_threads: null,
-  detect_faces: false,
 };
 
 export const PREVIEW_PRESETS = [

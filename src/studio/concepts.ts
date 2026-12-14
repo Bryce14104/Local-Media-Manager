@@ -7,12 +7,10 @@ const BURST_GAP_MS = 10 * 60 * 1000;
 
 export type InsightGroup = {
   id: string;
-  kind: "burst" | "semantic" | "person";
+  kind: "burst" | "semantic";
   label: string;
   summary: string;
   raw: string;
-  personId: string | null;
-  name: string | null;
   items: StudioItem[];
 };
 
@@ -27,7 +25,6 @@ export type CaptionChip = {
 export type PresentedConcepts = {
   bursts: InsightGroup[];
   semantic: InsightGroup[];
-  people: InsightGroup[];
   captions: CaptionChip[];
 };
 
@@ -141,20 +138,17 @@ function conceptsFromIndex(items: StudioItem[], index: ConceptIndex): PresentedC
 
   const bursts: InsightGroup[] = [];
   const semantic: InsightGroup[] = [];
-  const people: InsightGroup[] = [];
   for (const cluster of index.clusters) {
     const members = resolve(cluster.mediaIds);
     if (members.length === 0) continue;
     const summary = cluster.summary?.trim() || frameSummary(members.length);
     if (cluster.kind === "burst") {
-      bursts.push(group("burst", cluster.label, summary, cluster.label, null, null, members));
-    } else if (cluster.kind === "person") {
-      continue;
+      bursts.push(group("burst", cluster.label, summary, cluster.label, members));
     }
   }
 
   const captions = chipsFromCaptions(index, byMedia);
-  return { bursts, semantic, people, captions };
+  return { bursts, semantic, captions };
 }
 
 function chipsFromCaptions(index: ConceptIndex, byMedia: Map<number, StudioItem>): CaptionChip[] {
@@ -185,7 +179,6 @@ function deriveConcepts(items: StudioItem[]): PresentedConcepts {
   return {
     bursts: burstGroups(items),
     semantic: [],
-    people: [],
     captions: captionChips(items),
   };
 }
@@ -218,7 +211,7 @@ function burstGroups(items: StudioItem[]): InsightGroup[] {
         const span = Math.max(0, Math.round((captureMillis(run[run.length - 1].capturedAt) - start) / 1000));
         const place = titleCase(placeName(run[0].folder));
         const label = `${place} · ${clock(run[0].capturedAt)}`;
-        groups.push(group("burst", label, burstSummary(run.length, span), label, null, null, run));
+        groups.push(group("burst", label, burstSummary(run.length, span), label, run));
       }
       index = end;
     }
@@ -279,13 +272,10 @@ function group(
   label: string,
   summary: string,
   raw: string,
-  personId: string | null,
-  name: string | null,
   items: StudioItem[],
 ): InsightGroup {
   const anchor = items[0]?.id ?? label;
-  const id = kind === "person" && personId ? personId : `${kind}:${label}:${anchor}`;
-  return { id, kind, label, summary, raw, personId, name, items };
+  return { id: `${kind}:${label}:${anchor}`, kind, label, summary, raw, items };
 }
 
 function frameSummary(count: number): string {

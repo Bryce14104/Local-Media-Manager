@@ -1,8 +1,8 @@
-//! Burst groups, people, and caption tags.
+//! Burst groups and caption tags.
 //!
 //! `clusters`, `cluster_members`, and `media_captions` are rebuilt from the
-//! faces and subject tags already stored for this library. The AI Insights
-//! view reads those tables back.
+//! subject tags already stored for this library. The AI Insights view reads
+//! those tables back.
 
 use std::collections::HashMap;
 

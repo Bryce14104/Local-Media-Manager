@@ -73,7 +73,6 @@ export type StudioItem = {
   plugHint: string | null;
   volumeId: number | null;
   volumeLabel: string | null;
-  faces: FaceMark[];
   subjects: SubjectTag[];
   colorLabel: ColorLabel | null;
   rotation: number;
@@ -93,17 +92,6 @@ export type StudioItem = {
   videoFps?: number | null;
 };
 
-export type FaceMark = {
-  id: string;
-  personId: string;
-  name: string | null;
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-  score: number;
-};
-
 export type SubjectTag = {
   kind: "pet" | "wildlife" | "scene" | "animal" | "object";
   label: string;
@@ -120,7 +108,6 @@ export type Filter =
   | ({ kind: "region" } & GeoBounds)
   | { kind: "cluster"; ids: string[]; label: string }
   | { kind: "visual"; ids: string[]; label: string }
-  | { kind: "person"; personId: string; name: string }
   | { kind: "subject"; value: string }
   | { kind: "color"; value: ColorLabel }
   | { kind: "gps" }

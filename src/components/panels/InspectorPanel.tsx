@@ -22,11 +22,9 @@ type InspectorPanelProps = {
   onReveal?: () => void;
   onCopyPath?: () => void;
   onEdit?: () => void;
-  onPerson?: (personId: string, name: string) => void;
   onWriteXmp?: () => void;
   otherCopies?: StudioItem[];
   onRevealCopy?: (item: StudioItem) => void;
-  showFaces?: boolean;
 };
 
 export function InspectorPanel({
@@ -45,11 +43,9 @@ export function InspectorPanel({
   onReveal,
   onCopyPath,
   onEdit,
-  onPerson,
   onWriteXmp,
   otherCopies,
   onRevealCopy,
-  showFaces = true,
 }: InspectorPanelProps) {
   const floating = mode === "floating";
   return (
@@ -82,23 +78,6 @@ export function InspectorPanel({
           <div className="min-h-0 flex-1 space-y-4 overflow-auto p-4">
             <div className="relative flex aspect-[4/3] items-center justify-center overflow-hidden rounded-xl bg-studio">
               <ProgressiveMedia item={item} fit="contain" playback="hold" />
-              {showFaces
-                ? item.faces.map((face) => (
-                    <button
-                      key={face.id}
-                      type="button"
-                      title={face.name ?? "Unnamed"}
-                      onClick={() => onPerson?.(face.personId, face.name ?? "Unnamed person")}
-                      className="absolute border border-teal/80"
-                      style={{
-                        left: `${face.x * 100}%`,
-                        top: `${face.y * 100}%`,
-                        width: `${face.width * 100}%`,
-                        height: `${face.height * 100}%`,
-                      }}
-                    />
-                  ))
-                : null}
             </div>
             {item.cullHint ? <p className="text-xs text-teal">{cullHintLabel(item.cullHint)}</p> : null}
             {onEdit ? (

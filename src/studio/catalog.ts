@@ -148,7 +148,6 @@ export function itemFromRecord(record: {
     histogram: histogram(id),
     sourcePath: record.filePath,
     flag: record.flag === "pick" || record.flag === "reject" ? record.flag : "unflagged",
-    faces: [],
     subjects: [],
     colorLabel:
       record.colorLabel === "red" ||
@@ -269,7 +268,6 @@ export function inventItems(folder: string, format: MediaFormat): StudioItem[] {
       histogram: histogram(id),
       sourcePath: null,
       geotagged: false,
-      faces: [],
       subjects: [],
       colorLabel: null,
       rotation: 0,
@@ -390,7 +388,6 @@ function seedItem(row: Seed, id: string): StudioItem {
           inspectUrl: "/media/still-1080.jpg",
         }),
     geotagged: true,
-    faces: [],
     subjects: [],
     colorLabel: null,
     rotation: 0,
@@ -459,7 +456,6 @@ function attachSeed(item: StudioItem): StudioItem {
   const subjects = SEED_SUBJECTS[item.fileName] ?? [];
   return {
     ...item,
-    faces: [],
     subjects: subjects.map((tag) => ({ ...tag, score: 0.86 })),
   };
 }
