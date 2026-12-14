@@ -56,8 +56,35 @@
     return names;
   }
 
-  function apply(names) {
+  function highlightDetected() {
     var det = detect();
+    if (!det.key) return det;
+    var target = document.querySelector('[data-download="' + det.key + '"]');
+    if (target && target.classList.contains("dl-item")) {
+      target.classList.add("detected");
+      if (!target.querySelector(".dl-badge")) {
+        var badge = document.createElement("span");
+        badge.className = "dl-badge";
+        badge.textContent = "Your system";
+        target.insertBefore(badge, target.querySelector(".dl-arrow"));
+      }
+      var hero = document.querySelector('[data-download="auto"]');
+      var fallbackHref = target.getAttribute("href");
+      if (hero && fallbackHref && hero.getAttribute("href") === "#download") {
+        hero.setAttribute("href", fallbackHref);
+        hero.setAttribute("download", "");
+      }
+    }
+    var label = document.getElementById("hero-download-label");
+    if (label) {
+      var names2 = { macos: "macOS", windows: "Windows", linux: "Linux" };
+      if (names2[det.os]) label.textContent = "Download for " + names2[det.os];
+    }
+    return det;
+  }
+
+  function apply(names) {
+    var det = highlightDetected();
     Array.prototype.forEach.call(document.querySelectorAll("[data-download]"), function (node) {
       var key = node.getAttribute("data-download");
       var name = key === "auto" ? (det.key && names[det.key]) : names[key];
@@ -66,24 +93,6 @@
         node.setAttribute("download", "");
       }
     });
-
-    if (det.key) {
-      var target = document.querySelector('[data-download="' + det.key + '"]');
-      if (target && target.classList.contains("dl-item")) {
-        target.classList.add("detected");
-        if (!target.querySelector(".dl-badge")) {
-          var badge = document.createElement("span");
-          badge.className = "dl-badge";
-          badge.textContent = "Your system";
-          target.insertBefore(badge, target.querySelector(".dl-arrow"));
-        }
-      }
-      var label = document.getElementById("hero-download-label");
-      if (label) {
-        var names2 = { macos: "macOS", windows: "Windows", linux: "Linux" };
-        if (names2[det.os]) label.textContent = "Download for " + names2[det.os];
-      }
-    }
   }
 
   function readCache() {
@@ -102,6 +111,7 @@
   }
 
   function load() {
+    highlightDetected();
     var cached = readCache();
     if (cached) { apply(cached); return; }
 
