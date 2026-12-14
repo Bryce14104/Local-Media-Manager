@@ -23,7 +23,7 @@ const ACTIONS: { action: StudioAction; label: string; hint: string; keywords: st
   { action: "view-compact", label: "View: Compact grid", hint: "Tight tiles", keywords: "view compact grid" },
   { action: "view-timeline", label: "View: Timeline", hint: "Group by shoot day", keywords: "view timeline date" },
   { action: "view-map", label: "View: Map", hint: "Pins and the frame panel", keywords: "view map geo gps" },
-  { action: "view-people", label: "Library overview", hint: "Trips, bursts, cameras, folders, and the timeline", keywords: "library overview insights trips bursts collections cameras folders timeline months" },
+  { action: "view-library", label: "Library overview", hint: "Trips, bursts, cameras, folders, and the timeline", keywords: "library overview insights trips bursts collections cameras folders timeline months" },
   { action: "toggle-inspector", label: "Toggle info panel", hint: "Dock, float, or hide", keywords: "toggle inspector info panel exif" },
   { action: "clear-filters", label: "Clear filters", hint: "Show the full roll", keywords: "clear filters reset" },
   { action: "preferences", label: "Preferences", hint: "Library auto-scan, relink, slideshow, or map tiles", keywords: "preferences settings library drives auto scan plug relink slideshow playback map tiles download cache zoom area keyboard" },

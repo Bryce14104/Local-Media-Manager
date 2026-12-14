@@ -41,7 +41,6 @@ export function InsightsView({ items, index, pending, onOpen, onShowFrames }: Pr
     return {
       bursts: presented.bursts.filter((group) => match(group.label, group.summary, group.items)),
       cameras: overview.cameras.filter((bucket) => match(bucket.label, bucket.summary, bucket.items)),
-      scenes: overview.scenes.filter((bucket) => match(bucket.label, bucket.summary, bucket.items)),
       folders: overview.folders.filter((bucket) => match(bucket.label, bucket.summary, bucket.items)),
       months: overview.months.filter((bucket) => match(bucket.label, bucket.summary, bucket.items)),
     };
@@ -52,7 +51,7 @@ export function InsightsView({ items, index, pending, onOpen, onShowFrames }: Pr
     const alive =
       focus.type === "burst"
         ? filtered.bursts.some((group) => group.id === focus.id)
-        : [...filtered.cameras, ...filtered.scenes, ...filtered.folders, ...filtered.months].some(
+        : [...filtered.cameras, ...filtered.folders, ...filtered.months].some(
             (bucket) => bucket.id === focus.id,
           );
     if (!alive) setFocus(null);
@@ -71,7 +70,6 @@ export function InsightsView({ items, index, pending, onOpen, onShowFrames }: Pr
     trips.length +
     filtered.bursts.length +
     filtered.cameras.length +
-    filtered.scenes.length +
     filtered.folders.length +
     filtered.months.length;
 
@@ -435,7 +433,6 @@ function resolveFocus(
   filtered: {
     bursts: InsightGroup[];
     cameras: LibraryBucket[];
-    scenes: LibraryBucket[];
     folders: LibraryBucket[];
     months: LibraryBucket[];
   },
@@ -447,7 +444,7 @@ function resolveFocus(
     if (!group) return null;
     return { kind: "burst", label: group.label, summary: group.summary, raw: group.raw, items: group.items };
   }
-  const bucket = [...filtered.cameras, ...filtered.scenes, ...filtered.folders, ...filtered.months].find(
+  const bucket = [...filtered.cameras, ...filtered.folders, ...filtered.months].find(
     (entry) => entry.id === focus.id,
   );
   if (!bucket) return null;

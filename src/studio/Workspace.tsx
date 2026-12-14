@@ -291,7 +291,7 @@ export function Workspace() {
     setTelemetry((current) => ({
       ...current,
       storageUsed: formatBytes(bytes),
-      storageFree: `${count.toLocaleString()} files`,
+      storageFree: `${count.toLocaleString()} ${count === 1 ? "file" : "files"}`,
     }));
   }, [volumes]);
 
@@ -810,12 +810,6 @@ export function Workspace() {
     setModal("preferences");
   }
 
-  function openMapPreferences() {
-    setSelectingCache(false);
-    setPrefGroup("map");
-    setModal("preferences");
-  }
-
   /** The map asked to cache the area it is showing. */
   function requestCacheFromMap(bounds: GeoBounds) {
     setCacheBounds(bounds);
@@ -895,7 +889,7 @@ export function Workspace() {
       case "view-map":
         chooseView("map");
         break;
-      case "view-people":
+      case "view-library":
         chooseView("insights");
         break;
       case "preferences":
@@ -966,7 +960,7 @@ export function Workspace() {
     if (!trimmed) return;
     setQuery("");
     if (!desktopBridgeAvailable()) {
-      setToast("Smart Search runs on this Mac in the desktop app.");
+      setToast("Smart Search runs locally in the desktop app.");
       setTelemetry((current) => ({
         ...current,
         scanLabel: "Smart Search scores ONNX embeddings in the desktop app.",
@@ -2071,7 +2065,6 @@ export function Workspace() {
         paused={catalogPaused}
         statusLabel={entitlementLabel(entitlement)}
         onStatusClick={openStatusLink}
-        onDownloadMap={openMapPreferences}
         onPause={() => {
           const next = !catalogPaused;
           setCatalogPaused(next);

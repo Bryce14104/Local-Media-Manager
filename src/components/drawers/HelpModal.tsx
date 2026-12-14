@@ -9,7 +9,7 @@ const TOPICS = [
     id: "start",
     title: "Start here",
     steps: [
-      "Add media picks a folder. Shelf indexes the files where they already are, or copies new ones onto this Mac first.",
+      "Add media picks a folder. Shelf indexes the files where they already are, or copies new ones onto this computer first.",
       "The cloud on a photo copies that full-resolution original onto this computer so it stays after you eject the card.",
       "Nothing is deleted unless you choose Delete files.",
     ],
@@ -21,7 +21,7 @@ const TOPICS = [
       "Type in the search field at the top.",
       "Smart Search on: a sentence like “dog on the beach” uses tags on this machine.",
       "Smart Search off: it only matches file names and paths.",
-      "Names like mum live under Preferences → people aliases.",
+      "Commands work too — try “duplicates”, “rating:>=4”, or “type:raw”.",
     ],
   },
   {
@@ -30,7 +30,7 @@ const TOPICS = [
     steps: [
       "One per burst: a burst is many frames a second apart. On, the grid shows one tile per burst instead of every shot.",
       "Review: photos the preview is not sure about. It does not delete anything.",
-      "These are filters. They do not delete anything.",
+      "The slider in the bottom bar scales the grid from large cards to a dense layout.",
     ],
   },
   {
@@ -51,6 +51,26 @@ const TOPICS = [
       "The RAW, DNG, or camera file is never overwritten.",
       "Sky / Subject / Brush limits the grade to part of the frame on the preview.",
       "Save JPEG writes a new file. That is the only baked copy.",
+    ],
+  },
+  {
+    id: "map",
+    title: "Offline maps",
+    steps: [
+      "Map view plots the GPS in your photos. Zoom and drag like any map.",
+      "When an area has no cached tiles, Shelf offers to download them — or open Preferences → Map.",
+      "Pick a maximum zoom, choose Select area to cache, then draw a box on the map.",
+      "Cached tiles work with no internet, so a travel library still maps out.",
+    ],
+  },
+  {
+    id: "backup",
+    title: "Automatic backup",
+    steps: [
+      "Preferences → Backup. Choose a destination folder on the drive you back up to.",
+      "Tick the drives you want copied there.",
+      "Every time one of those drives is plugged in, Shelf copies its new files across.",
+      "Back up now runs it on demand. Only new or changed files are copied.",
     ],
   },
   {

@@ -31,7 +31,7 @@ export type StudioAction =
   | "view-compact"
   | "view-timeline"
   | "view-map"
-  | "view-people"
+  | "view-library"
   | "toggle-inspector"
   | "clear-filters"
   | "preferences"
