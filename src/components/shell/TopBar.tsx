@@ -1,4 +1,4 @@
-import { useEffect, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from "react";
 import { filterLabel } from "../../studio/query";
 import type { ActiveFilter, LayoutPreset, Suggestion, ViewMode } from "../../studio/types";
 
@@ -60,6 +60,13 @@ export function TopBar({
   const [highlight, setHighlight] = useState(0);
   const [menuOpen, setMenuOpen] = useState(false);
   const [arrowed, setArrowed] = useState(false);
+  const blurTimer = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (blurTimer.current != null) window.clearTimeout(blurTimer.current);
+    };
+  }, []);
 
   useEffect(() => {
     setHighlight(0);
@@ -133,9 +140,19 @@ export function TopBar({
                 onQuery(event.target.value);
                 setOpen(true);
               }}
-              onFocus={() => setOpen(true)}
+              onFocus={() => {
+                if (blurTimer.current != null) {
+                  window.clearTimeout(blurTimer.current);
+                  blurTimer.current = null;
+                }
+                setOpen(true);
+              }}
               onBlur={() => {
-                window.setTimeout(() => setOpen(false), 150);
+                if (blurTimer.current != null) window.clearTimeout(blurTimer.current);
+                blurTimer.current = window.setTimeout(() => {
+                  blurTimer.current = null;
+                  setOpen(false);
+                }, 150);
               }}
               onKeyDown={onInputKey}
               className="min-w-0 flex-1 rounded-full border border-line bg-card px-4 py-2 text-sm outline-none placeholder:text-mute focus:border-teal"
@@ -152,6 +169,7 @@ export function TopBar({
                 <li key={suggestion.id} id={suggestion.id} role="option" aria-selected={index === highlight}>
                   <button
                     type="button"
+                    onMouseDown={(event) => event.preventDefault()}
                     onMouseEnter={() => setHighlight(index)}
                     onClick={() => choose(suggestion)}
                     className={`flex w-full items-baseline justify-between gap-3 px-3 py-2 text-left text-sm ${

@@ -67,15 +67,22 @@ export function fitItems(
   let east = -180;
   let south = 90;
   let north = -90;
-  let nearest = Infinity;
   for (let index = 0; index < points.length; index += 1) {
     const point = points[index];
     west = Math.min(west, point.longitude);
     east = Math.max(east, point.longitude);
     south = Math.min(south, point.latitude);
     north = Math.max(north, point.latitude);
-    for (let other = index + 1; other < points.length; other += 1) {
-      const next = points[other];
+  }
+  let nearest = Infinity;
+  // Cap pairwise spacing probe to a fixed sample so 10k+ geotagged items stay O(N).
+  const stride = Math.max(1, Math.ceil(points.length / 80));
+  const sample: { latitude: number; longitude: number }[] = [];
+  for (let index = 0; index < points.length; index += stride) sample.push(points[index]);
+  for (let index = 0; index < sample.length; index += 1) {
+    const point = sample[index];
+    for (let other = index + 1; other < sample.length; other += 1) {
+      const next = sample[other];
       const distance = Math.hypot(point.longitude - next.longitude, point.latitude - next.latitude);
       if (distance > 0) nearest = Math.min(nearest, distance);
     }

@@ -116,12 +116,12 @@ fn snapshot(exif: &exif::Exif) -> ExifSnapshot {
 }
 
 fn gps_pair(exif: &exif::Exif) -> (Option<i32>, Option<i32>) {
-    let latitude = gps_axis(exif, Tag::GPSLatitude, Tag::GPSLatitudeRef, b'S');
-    let longitude = gps_axis(exif, Tag::GPSLongitude, Tag::GPSLongitudeRef, b'W');
+    let latitude = gps_axis(exif, Tag::GPSLatitude, Tag::GPSLatitudeRef, b'S', 90.0);
+    let longitude = gps_axis(exif, Tag::GPSLongitude, Tag::GPSLongitudeRef, b'W', 180.0);
     (latitude, longitude)
 }
 
-fn gps_axis(exif: &exif::Exif, tag: Tag, reference: Tag, negative: u8) -> Option<i32> {
+fn gps_axis(exif: &exif::Exif, tag: Tag, reference: Tag, negative: u8, limit: f64) -> Option<i32> {
     let field = find_field(exif, tag)?;
     let Value::Rational(values) = &field.value else {
         return None;
@@ -142,7 +142,7 @@ fn gps_axis(exif: &exif::Exif, tag: Tag, reference: Tag, negative: u8) -> Option
     if marker == Some(negative) || degrees < 0.0 {
         decimal = -decimal;
     }
-    if !(-180.0..=180.0).contains(&decimal) {
+    if !(-limit..=limit).contains(&decimal) {
         return None;
     }
     Some((decimal * 1_000_000.0).round() as i32)
@@ -156,30 +156,24 @@ fn first_embedded_jpeg(path: &Path) -> Option<Vec<u8>> {
             index += 1;
             continue;
         }
-        let mut end = index + 2;
-        while end + 1 < bytes.len() {
-            if bytes[end] == 0xff && bytes[end + 1] == 0xd9 {
-                return Some(bytes[index..end + 2].to_vec());
-            }
-            end += 1;
-        }
-        return None;
+        let end = super::thumbs::find_jpeg_end(&bytes, index)?;
+        return Some(bytes[index..end].to_vec());
     }
     None
 }
 
 fn xmp_gps_file(path: &Path) -> Option<(i32, i32)> {
     let bytes = read_sample(path).ok()?;
-    let latitude = xmp_axis(&bytes, b"GPSLatitude", b'S')?;
-    let longitude = xmp_axis(&bytes, b"GPSLongitude", b'W')?;
+    let latitude = xmp_axis(&bytes, b"GPSLatitude", b'S', 90.0)?;
+    let longitude = xmp_axis(&bytes, b"GPSLongitude", b'W', 180.0)?;
     Some((latitude, longitude))
 }
 
-fn xmp_axis(bytes: &[u8], name: &[u8], negative: u8) -> Option<i32> {
+fn xmp_axis(bytes: &[u8], name: &[u8], negative: u8, limit: f64) -> Option<i32> {
     let key_attr = [b"exif:", name, b"=\""].concat();
     let key_elem = [b"exif:", name, b">"].concat();
     let raw = find_marked(bytes, &key_attr).or_else(|| find_marked(bytes, &key_elem))?;
-    parse_axis(&raw, negative)
+    parse_axis(&raw, negative, limit)
 }
 
 fn find_marked(bytes: &[u8], marker: &[u8]) -> Option<String> {
@@ -192,7 +186,7 @@ fn find_marked(bytes: &[u8], marker: &[u8]) -> Option<String> {
     Some(String::from_utf8_lossy(&rest[..end]).trim().to_string())
 }
 
-fn parse_axis(raw: &str, negative: u8) -> Option<i32> {
+fn parse_axis(raw: &str, negative: u8, limit: f64) -> Option<i32> {
     let text = raw.trim().trim_matches('"');
     let marked = text.bytes().any(|byte| byte.eq_ignore_ascii_case(&negative));
     let signed = text.trim().starts_with('-');
@@ -220,7 +214,7 @@ fn parse_axis(raw: &str, negative: u8) -> Option<i32> {
     if marked || signed {
         decimal = -decimal;
     }
-    if !(-180.0..=180.0).contains(&decimal) {
+    if !(-limit..=limit).contains(&decimal) {
         return None;
     }
     Some((decimal * 1_000_000.0).round() as i32)
@@ -235,9 +229,8 @@ fn read_sample(path: &Path) -> std::io::Result<Vec<u8>> {
         file.read_to_end(&mut bytes)?;
         return Ok(bytes);
     }
-    let mut head = vec![0_u8; EDGE as usize];
-    let read = file.read(&mut head)?;
-    head.truncate(read);
+    let mut head = Vec::with_capacity(EDGE as usize);
+    file.by_ref().take(EDGE).read_to_end(&mut head)?;
     file.seek(SeekFrom::End(-(EDGE as i64)))?;
     let mut tail = Vec::new();
     file.read_to_end(&mut tail)?;

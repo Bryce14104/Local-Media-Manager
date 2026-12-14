@@ -18,13 +18,18 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
-        .register_asynchronous_uri_scheme_protocol("shelf", |_ctx, request, responder| {
-            std::thread::spawn(move || {
-                responder.respond(media_protocol::handle(request));
+        .register_asynchronous_uri_scheme_protocol("shelf", |ctx, request, responder| {
+            let library = ctx
+                .app_handle()
+                .try_state::<Library>()
+                .map(|state| state.inner().clone());
+            tauri::async_runtime::spawn_blocking(move || {
+                responder.respond(media_protocol::handle(request, library.as_ref()));
             });
         })
         .setup(|app| {
             let directory = app.path().app_data_dir()?;
+            services::set_entitlement_dir(directory.clone());
             let marker = directory.join("active-library.txt");
             let sqlite = std::fs::read_to_string(&marker)
                 .ok()
@@ -38,13 +43,22 @@ pub fn run() {
                     Err(error) => {
                         eprintln!("shelf: could not open library at {}: {error}", sqlite.display());
                         if sqlite == fallback {
-                            // Move the unreadable file aside so a fresh one can open.
+                            // Move the unreadable file and its WAL sidecars aside so a fresh one can open.
                             let stamp = std::time::SystemTime::now()
                                 .duration_since(std::time::UNIX_EPOCH)
                                 .map(|d| d.as_secs())
                                 .unwrap_or(0);
                             let aside = directory.join(format!("library.corrupt-{stamp}.sqlite"));
                             let _ = std::fs::rename(&fallback, &aside);
+                            for suffix in ["-wal", "-shm"] {
+                                let sidecar = directory.join(format!("library.sqlite{suffix}"));
+                                if sidecar.exists() {
+                                    let _ = std::fs::rename(
+                                        &sidecar,
+                                        directory.join(format!("library.corrupt-{stamp}.sqlite{suffix}")),
+                                    );
+                                }
+                            }
                             eprintln!("shelf: moved the unreadable library to {}", aside.display());
                         }
                         Library::open(&fallback).map_err(|err| {
@@ -68,7 +82,7 @@ pub fn run() {
             }
             // CLIP weights download here on first launch if they were not bundled.
             // Load them in the background so the window opens immediately.
-            unsafe { std::env::set_var("SHELF_MODELS", &cache) };
+            services::set_models_dir(cache);
             services::apply_settings(&services::load_settings(&library));
             std::thread::spawn(move || {
                 if let Err(error) = services::warm_vision() {
@@ -107,6 +121,7 @@ pub fn run() {
             commands::album_media_ids,
             commands::reveal_path,
             commands::copy_originals,
+            commands::copy_new_from_root,
             commands::download_originals,
             commands::export_media,
             commands::set_develop,

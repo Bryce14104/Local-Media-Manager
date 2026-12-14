@@ -1,7 +1,11 @@
+import type { AlbumRecord } from "../../lib/types";
+
 type SelectionBarProps = {
   count: number;
   canDelete: boolean;
   canEdit: boolean;
+  albums?: AlbumRecord[];
+  onAddToAlbum?: (albumId: number) => void;
   onRotate: () => void;
   onExport: () => void;
   onBatchEdit: () => void;
@@ -17,6 +21,8 @@ export function SelectionBar({
   count,
   canDelete,
   canEdit,
+  albums = [],
+  onAddToAlbum,
   onRotate,
   onExport,
   onBatchEdit,
@@ -49,6 +55,27 @@ export function SelectionBar({
         />
         {onSimilar ? <Action label="Similar" hint="More like this" onClick={onSimilar} /> : null}
         {onVirtual ? <Action label="Virtual copy" hint="Grade a second version" onClick={onVirtual} /> : null}
+        {onAddToAlbum && albums.length > 0 ? (
+          <label className="rounded-xl px-2 py-1 text-left text-xs text-foam hover:bg-raised">
+            <span className="block leading-none">Add to album</span>
+            <select
+              aria-label="Add selected items to album"
+              value=""
+              onChange={(event) => {
+                const id = Number(event.target.value);
+                if (id) onAddToAlbum(id);
+              }}
+              className="mt-0.5 block bg-transparent text-[10px] leading-none text-mute outline-none"
+            >
+              <option value="">Choose album…</option>
+              {albums.map((album) => (
+                <option key={album.id} value={album.id} className="bg-card text-foam">
+                  {album.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : null}
         <Action label="Export" hint="Copy files out" onClick={onExport} />
         <Action label="Rotate" hint="Turn 90°" onClick={onRotate} />
         <Rule />

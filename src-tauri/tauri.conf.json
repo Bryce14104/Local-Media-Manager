@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Shelf",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "identifier": "app.shelf.media",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -22,10 +22,10 @@
       }
     ],
     "security": {
-      "csp": null,
+      "csp": "default-src 'self' shelf: http://shelf.localhost; img-src 'self' shelf: http://shelf.localhost blob: data:; media-src 'self' shelf: http://shelf.localhost blob:; style-src 'self' 'unsafe-inline'; connect-src 'self' shelf: http://shelf.localhost https://services.arcgisonline.com ipc: http://ipc.localhost; font-src 'self' data:",
       "assetProtocol": {
-        "enable": true,
-        "scope": ["**"]
+        "enable": false,
+        "scope": []
       }
     }
   },

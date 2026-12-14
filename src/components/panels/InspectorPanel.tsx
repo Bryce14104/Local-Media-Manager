@@ -1,5 +1,6 @@
-import type { PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { ProgressiveMedia } from "../workspace/ProgressiveMedia";
+import { loadDevelopImage } from "../../studio/develop";
 import { formatLatitude, formatLongitude } from "../../studio/geo";
 import { cullHintLabel, formatLabel, isoFill, shutterFill } from "../../studio/query";
 import type { PanelMode, StudioItem } from "../../studio/types";
@@ -17,8 +18,8 @@ type InspectorPanelProps = {
   onRate: (rating: number | null) => void;
   onColor?: (color: StudioItem["colorLabel"]) => void;
   onRotate?: () => void;
-  onNotes?: (notes: string) => void;
-  onKeywords?: (keywords: string[]) => void;
+  onNotes?: (id: string, notes: string) => void;
+  onKeywords?: (id: string, keywords: string[]) => void;
   onReveal?: () => void;
   onCopyPath?: () => void;
   onEdit?: () => void;
@@ -153,35 +154,10 @@ export function InspectorPanel({
               ) : null}
             </div>
             {onNotes ? (
-              <label className="block text-xs text-mute">
-                Notes
-                <textarea
-                  defaultValue={item.notes}
-                  key={item.id}
-                  onBlur={(event) => onNotes(event.target.value)}
-                  rows={3}
-                  className="mt-1 w-full rounded-xl border border-line bg-studio px-2 py-1.5 text-sm text-foam outline-none focus:border-teal"
-                />
-              </label>
+              <ItemNotesField key={item.id} itemId={item.id} initialValue={item.notes} onSave={onNotes} />
             ) : null}
             {onKeywords ? (
-              <label className="block text-xs text-mute">
-                Keywords
-                <input
-                  defaultValue={item.keywords.join(", ")}
-                  key={`${item.id}-kw`}
-                  onBlur={(event) =>
-                    onKeywords(
-                      event.target.value
-                        .split(",")
-                        .map((word) => word.trim())
-                        .filter(Boolean),
-                    )
-                  }
-                  placeholder="gold coast, drone"
-                  className="mt-1 w-full rounded-xl border border-line bg-studio px-2 py-1.5 text-sm text-foam outline-none focus:border-teal"
-                />
-              </label>
+              <ItemKeywordsField key={`${item.id}-kw`} itemId={item.id} initialValue={item.keywords} onSave={onKeywords} />
             ) : null}
             <div className="flex flex-wrap gap-1.5">
               {onCopyPath ? (
@@ -191,7 +167,7 @@ export function InspectorPanel({
               ) : null}
               {onReveal ? (
                 <button type="button" onClick={onReveal} className="rounded-full border border-line px-2 py-1 text-[11px]">
-                  Reveal in Finder
+                  Show in folder
                 </button>
               ) : null}
               {onWriteXmp && item.originalOnline ? (
@@ -213,7 +189,7 @@ export function InspectorPanel({
               {item.focalLength ? <Tag>{item.focalLength}</Tag> : null}
               {item.aperture ? <Tag>{item.aperture}</Tag> : null}
             </div>
-            <Histogram bins={item.histogram} />
+            <LiveHistogram previewUrl={item.previewUrl ?? item.proxyUrl ?? null} />
             <div className="grid gap-3">
               <Gauge label="ISO" value={item.iso == null ? "—" : String(item.iso)} fill={isoFill(item.iso)} />
               <Gauge label="Shutter" value={item.shutter ?? "—"} fill={shutterFill(item.shutter)} />
@@ -282,9 +258,166 @@ function startDrag(
   function up() {
     target.removeEventListener("pointermove", move);
     target.removeEventListener("pointerup", up);
+    target.removeEventListener("pointercancel", up);
   }
   target.addEventListener("pointermove", move);
   target.addEventListener("pointerup", up);
+  target.addEventListener("pointercancel", up);
+}
+
+function ItemNotesField({
+  itemId,
+  initialValue,
+  onSave,
+}: {
+  itemId: string;
+  initialValue: string;
+  onSave: (id: string, notes: string) => void;
+}) {
+  const [value, setValue] = useState(initialValue);
+  const dirty = useRef(false);
+  const latest = useRef(value);
+  const saveRef = useRef(onSave);
+  latest.current = value;
+  saveRef.current = onSave;
+
+  useEffect(() => {
+    if (!dirty.current) return;
+    const timer = window.setTimeout(() => {
+      dirty.current = false;
+      saveRef.current(itemId, latest.current);
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [itemId, value]);
+
+  useEffect(() => {
+    return () => {
+      if (dirty.current) {
+        dirty.current = false;
+        saveRef.current(itemId, latest.current);
+      }
+    };
+  }, [itemId]);
+
+  return (
+    <label className="block text-xs text-mute">
+      Notes
+      <textarea
+        value={value}
+        onChange={(event) => {
+          dirty.current = true;
+          setValue(event.target.value);
+        }}
+        onBlur={() => {
+          if (!dirty.current) return;
+          dirty.current = false;
+          saveRef.current(itemId, latest.current);
+        }}
+        rows={3}
+        className="mt-1 w-full rounded-xl border border-line bg-studio px-2 py-1.5 text-sm text-foam outline-none focus:border-teal"
+      />
+    </label>
+  );
+}
+
+function ItemKeywordsField({
+  itemId,
+  initialValue,
+  onSave,
+}: {
+  itemId: string;
+  initialValue: string[];
+  onSave: (id: string, keywords: string[]) => void;
+}) {
+  const [value, setValue] = useState(initialValue.join(", "));
+  const dirty = useRef(false);
+  const latest = useRef(value);
+  const saveRef = useRef(onSave);
+  latest.current = value;
+  saveRef.current = onSave;
+
+  const parse = (raw: string) =>
+    raw
+      .split(",")
+      .map((word) => word.trim())
+      .filter(Boolean);
+
+  useEffect(() => {
+    if (!dirty.current) return;
+    const timer = window.setTimeout(() => {
+      dirty.current = false;
+      saveRef.current(itemId, parse(latest.current));
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [itemId, value]);
+
+  useEffect(() => {
+    return () => {
+      if (dirty.current) {
+        dirty.current = false;
+        saveRef.current(itemId, parse(latest.current));
+      }
+    };
+  }, [itemId]);
+
+  return (
+    <label className="block text-xs text-mute">
+      Keywords
+      <input
+        value={value}
+        onChange={(event) => {
+          dirty.current = true;
+          setValue(event.target.value);
+        }}
+        onBlur={() => {
+          if (!dirty.current) return;
+          dirty.current = false;
+          saveRef.current(itemId, parse(latest.current));
+        }}
+        placeholder="gold coast, drone"
+        className="mt-1 w-full rounded-xl border border-line bg-studio px-2 py-1.5 text-sm text-foam outline-none focus:border-teal"
+      />
+    </label>
+  );
+}
+
+function LiveHistogram({ previewUrl }: { previewUrl: string | null }) {
+  const [bins, setBins] = useState<number[] | null>(null);
+
+  useEffect(() => {
+    setBins(null);
+    if (!previewUrl) return;
+    let cancel = false;
+    void loadDevelopImage([previewUrl])
+      .then((image) => {
+        if (cancel) return;
+        const size = 96;
+        const scale = Math.min(1, size / Math.max(image.naturalWidth, image.naturalHeight, 1));
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+        canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+        const ctx = canvas.getContext("2d", { willReadFrequently: true });
+        if (!ctx) return;
+        ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+        const px = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+        const counts = new Array<number>(16).fill(0);
+        for (let i = 0; i < px.length; i += 4) {
+          const luma = 0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2];
+          counts[Math.min(15, Math.floor(luma / 16))] += 1;
+        }
+        const peak = Math.max(1, ...counts);
+        setBins(counts.map((count) => count / peak));
+      })
+      .catch(() => {
+        if (!cancel) setBins(null);
+      });
+    return () => {
+      cancel = true;
+    };
+  }, [previewUrl]);
+
+  if (!bins) return null;
+  return <Histogram bins={bins} />;
 }
 
 function Histogram({ bins }: { bins: number[] }) {

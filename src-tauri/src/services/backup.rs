@@ -136,6 +136,7 @@ where
     F: Fn(usize, usize, &str),
 {
     let _guard = BACKUP_JOB.lock().unwrap_or_else(|err| err.into_inner());
+    catalog_control::begin_backup();
 
     let destination = destination(library).ok_or("Choose a backup destination first.")?;
     let dest = PathBuf::from(&destination);
@@ -162,8 +163,8 @@ where
         return Err(format!("{} is not connected.", volume.label));
     }
 
-    // Refuse a destination inside the source — but treat the filesystem root
-    // (the mount for an internal disk on Linux) as "not a real source".
+    // Refuse a destination inside an external source, and always exclude the
+    // destination when scanning the root filesystem so backups never self-recurse.
     let dest_real = std::fs::canonicalize(&dest).unwrap_or_else(|_| dest.clone());
     let mount_real = std::fs::canonicalize(&mount).unwrap_or_else(|_| mount.clone());
     if mount_real != Path::new("/") && dest_real.starts_with(&mount_real) {
@@ -175,29 +176,37 @@ where
     std::fs::create_dir_all(&source_dir).map_err(|err| err.to_string())?;
     sweep_partials(&source_dir);
 
+    let batch = scanner::scan_directory_excluding(&mount, Some(&dest_real)).map_err(|err| err.to_string())?;
     let run_id = library.start_backup_run(rule.id).map_err(|err| err.to_string())?;
-    let batch = scanner::scan_directory(&mount).map_err(|err| err.to_string())?;
     let total = batch.files.len();
     let mut report = BackupReport::default();
     // Surface scan failures (unreadable folders) as well as copy failures.
     let mut errors: Vec<String> = batch.errors.iter().take(50).cloned().collect();
-    report.failed = errors.len() as i64;
+    report.failed = batch.errors.len() as i64;
 
     for (index, file) in batch.files.iter().enumerate() {
-        if catalog_control::canceled() {
+        if catalog_control::backup_canceled() {
             break;
         }
-        catalog_control::wait_if_paused();
-        if catalog_control::canceled() {
+        catalog_control::wait_if_backup_paused();
+        if catalog_control::backup_canceled() {
             break;
         }
         progress(index, total, "Backing up");
 
         let relative = volumes::relative_to(&file.path, &volume.last_mount);
         let Ok(target) = safe_target(&source_dir, &relative) else {
+            report.failed += 1;
+            if errors.len() < 50 {
+                errors.push(format!("{relative}: unsafe target path"));
+            }
             continue;
         };
         let Ok(meta) = std::fs::metadata(&file.path) else {
+            report.failed += 1;
+            if errors.len() < 50 {
+                errors.push(format!("{relative}: unreadable metadata"));
+            }
             continue;
         };
         let size = meta.len() as i64;
@@ -235,7 +244,8 @@ where
     }
 
     let message = if errors.is_empty() { None } else { Some(errors.join("; ")) };
-    let state = if catalog_control::canceled() { "canceled" } else { "done" };
+    let was_canceled = catalog_control::backup_canceled();
+    let state = if was_canceled { "canceled" } else { "done" };
     if let Err(error) = library.finish_backup_run(
         run_id,
         state,
@@ -247,7 +257,9 @@ where
     ) {
         eprintln!("shelf backup: could not record the run: {error}");
     }
-    if let Err(error) = library.touch_backup_rule(rule.id) {
+    if !was_canceled
+        && let Err(error) = library.touch_backup_rule(rule.id)
+    {
         eprintln!("shelf backup: could not update the rule: {error}");
     }
     report.errors = errors;
@@ -256,11 +268,25 @@ where
 
 /// Join `relative` under `root`, refusing anything that escapes it.
 fn safe_target(root: &Path, relative: &str) -> Result<PathBuf, ()> {
-    let relative = relative.trim_start_matches(['/', '\\']);
-    if relative.is_empty() || relative.contains("..") {
+    use std::path::Component;
+    let normalized = relative.replace('\\', "/");
+    let trimmed = normalized.trim_start_matches('/');
+    if trimmed.is_empty() {
         return Err(());
     }
-    let target = root.join(relative.replace('\\', "/"));
+    let rel_path = Path::new(trimmed);
+    let mut clean = PathBuf::new();
+    for component in rel_path.components() {
+        match component {
+            Component::Normal(part) => clean.push(part),
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return Err(()),
+        }
+    }
+    if clean.as_os_str().is_empty() {
+        return Err(());
+    }
+    let target = root.join(clean);
     if target.starts_with(root) {
         Ok(target)
     } else {
@@ -277,8 +303,14 @@ fn copy_atomic(source: &Path, target: &Path) -> std::io::Result<()> {
     let mut part = target.as_os_str().to_owned();
     part.push(format!(".{}.shelfpart", std::process::id()));
     let part = PathBuf::from(part);
-    std::fs::copy(source, &part)?;
-    std::fs::rename(&part, target)?;
+    if let Err(error) = std::fs::copy(source, &part) {
+        let _ = std::fs::remove_file(&part);
+        return Err(error);
+    }
+    if let Err(error) = super::replace_file(&part, target) {
+        let _ = std::fs::remove_file(&part);
+        return Err(error);
+    }
     Ok(())
 }
 
@@ -294,5 +326,18 @@ fn sweep_partials(directory: &Path) {
         } else if path.to_string_lossy().ends_with(".shelfpart") {
             let _ = std::fs::remove_file(&path);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn safe_target_allows_double_dots_in_filenames_but_blocks_parent_dir() {
+        let root = Path::new("/tmp/backups/drive-1234");
+        assert!(safe_target(root, "DCIM/trip..2026.jpg").is_ok());
+        assert!(safe_target(root, "../escape.jpg").is_err());
+        assert!(safe_target(root, "DCIM/../../escape.jpg").is_err());
     }
 }

@@ -16,7 +16,7 @@ const PLACES: Place[] = [
   { name: "London", aliases: ["london"], latitude: 51.51, longitude: -0.13, span: 0.5 },
   { name: "Paris", aliases: ["paris"], latitude: 48.86, longitude: 2.35, span: 0.4 },
   { name: "New York", aliases: ["new york", "nyc"], latitude: 40.71, longitude: -74.01, span: 0.6 },
-  { name: "Los Angeles", aliases: ["los angeles", "la"], latitude: 34.05, longitude: -118.24, span: 0.7 },
+  { name: "Los Angeles", aliases: ["los angeles"], latitude: 34.05, longitude: -118.24, span: 0.7 },
   { name: "Tokyo", aliases: ["tokyo"], latitude: 35.68, longitude: 139.69, span: 0.5 },
   { name: "Kyoto", aliases: ["kyoto"], latitude: 35.01, longitude: 135.77, span: 0.35 },
   { name: "Iceland", aliases: ["iceland", "reykjavik"], latitude: 64.15, longitude: -21.94, span: 3 },

@@ -243,12 +243,13 @@ export function Modal({
   // Escape closes; focus starts inside and stays inside. Runs once per mount, so
   // parent re-renders never steal focus back to the dialog.
   useEffect(() => {
+    const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const dialog = dialogRef.current;
     if (!dialog) return;
     const focusables = () =>
       Array.from(
         dialog.querySelectorAll<HTMLElement>(
-          'button:not([disabled]), [href], input:not([disabled]), select, textarea, [tabindex]:not([tabindex="-1"])',
+          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
         ),
       ).filter((element) => element.offsetParent !== null);
     const first = focusables()[0];
@@ -275,7 +276,12 @@ export function Modal({
       }
     }
     dialog.addEventListener("keydown", onKey);
-    return () => dialog.removeEventListener("keydown", onKey);
+    return () => {
+      dialog.removeEventListener("keydown", onKey);
+      if (previousFocus && previousFocus.isConnected) {
+        previousFocus.focus();
+      }
+    };
   }, []);
 
   return (

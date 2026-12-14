@@ -18,6 +18,7 @@ type SourceListProps = {
   onRemoveVolume?: (volumeId: number) => void;
   onRevealFolder?: (path: string) => void;
   onOpenAlbum: (album: AlbumRecord) => void;
+  onCreateAlbum?: (name: string) => void;
 };
 
 export function SourceList({
@@ -35,11 +36,14 @@ export function SourceList({
   onRemoveVolume,
   onRevealFolder,
   onOpenAlbum,
+  onCreateAlbum,
 }: SourceListProps) {
   const source = filters.find(
     (filter) => filter.kind === "volume" || filter.kind === "folder" || filter.kind === "album",
   );
   const [infoId, setInfoId] = useState<number | null>(null);
+  const [creatingAlbum, setCreatingAlbum] = useState(false);
+  const [albumName, setAlbumName] = useState("");
   const drives = useMemo(() => buildDrives(volumes, watches, items), [volumes, watches, items]);
 
   return (
@@ -110,7 +114,42 @@ export function SourceList({
         </section>
 
         <section>
-          <Header title="Albums" />
+          <div className="flex items-center justify-between px-1 pb-1.5">
+            <p className="text-[9px] font-medium uppercase tracking-[0.16em] text-mute/80">Albums</p>
+            {onCreateAlbum ? (
+              <button
+                type="button"
+                onClick={() => setCreatingAlbum((current) => !current)}
+                className="text-[10px] text-mute hover:text-teal"
+              >
+                {creatingAlbum ? "Cancel" : "+ New"}
+              </button>
+            ) : null}
+          </div>
+          {creatingAlbum && onCreateAlbum ? (
+            <form
+              className="mb-1.5 flex gap-1 px-1"
+              onSubmit={(event) => {
+                event.preventDefault();
+                const trimmed = albumName.trim();
+                if (!trimmed) return;
+                onCreateAlbum(trimmed);
+                setAlbumName("");
+                setCreatingAlbum(false);
+              }}
+            >
+              <input
+                value={albumName}
+                onChange={(event) => setAlbumName(event.target.value)}
+                placeholder="Album name"
+                autoFocus
+                className="min-w-0 flex-1 rounded-lg border border-line bg-card px-2 py-1 text-[11px] text-foam outline-none focus:border-teal"
+              />
+              <button type="submit" className="rounded-lg bg-teal px-2 py-1 text-[10px] font-medium text-teal-ink">
+                Add
+              </button>
+            </form>
+          ) : null}
           {albums.length === 0 ? (
             <p className="px-1 pt-1 text-[11px] leading-snug text-mute">None yet.</p>
           ) : (

@@ -286,11 +286,13 @@ function bumpGeneration() {
 }
 
 async function readDatabase(): Promise<void> {
+  const generation = libraryGeneration;
   try {
     const db = await openDatabase();
     const regions = await readRegions(db);
     const rows = await readTiles(db);
     db.close();
+    if (generation !== libraryGeneration) return;
     regions.sort((a, b) => b.savedAt - a.savedAt);
     publish({
       ready: true,
@@ -300,6 +302,7 @@ async function readDatabase(): Promise<void> {
       job: snapshot.job,
     });
   } catch (error) {
+    if (generation !== libraryGeneration) return;
     publish({
       ready: true,
       error: error instanceof Error ? error.message : "Map storage is unavailable",

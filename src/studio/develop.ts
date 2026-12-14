@@ -106,11 +106,14 @@ export function developSourceUrls(item: {
 export async function loadDevelopImage(urls: string[]): Promise<HTMLImageElement> {
   let lastError = "No preview for this file.";
   for (const url of urls) {
+    let createdBlob: string | null = null;
     try {
-      const resolved = (await blobUrl(url)) ?? url;
-      const image = await decodeImage(resolved);
+      createdBlob = await blobUrl(url);
+      const image = await decodeImage(createdBlob ?? url);
+      if (createdBlob) URL.revokeObjectURL(createdBlob);
       if (image.naturalWidth > 0) return image;
     } catch (error) {
+      if (createdBlob) URL.revokeObjectURL(createdBlob);
       lastError = error instanceof Error ? error.message : "Could not read this frame.";
     }
   }

@@ -8,7 +8,89 @@
 use crate::db::Library;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+static ENTITLEMENT_DIR: OnceLock<PathBuf> = OnceLock::new();
+static ENTITLEMENT_LOCK: Mutex<()> = Mutex::new(());
+
+/// Set the app-wide directory used to persist licence and trial state across libraries.
+pub fn set_entitlement_dir(dir: PathBuf) {
+    let _ = ENTITLEMENT_DIR.set(dir);
+}
+
+fn store_path() -> Option<PathBuf> {
+    ENTITLEMENT_DIR.get().map(|dir| dir.join("entitlement.json"))
+}
+
+fn read_global_map() -> HashMap<String, String> {
+    let Some(path) = store_path() else {
+        return HashMap::new();
+    };
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<HashMap<String, String>>(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn write_global_map(map: &HashMap<String, String>) -> Result<(), String> {
+    let Some(path) = store_path() else {
+        return Ok(());
+    };
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+    }
+    let json = serde_json::to_string_pretty(map).map_err(|err| err.to_string())?;
+    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+    std::fs::write(&tmp, json).map_err(|err| err.to_string())?;
+    if let Err(err) = super::replace_file(&tmp, &path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err.to_string());
+    }
+    Ok(())
+}
+
+fn kv_get(library: &Library, key: &str) -> Option<String> {
+    if store_path().is_some() {
+        let _guard = ENTITLEMENT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut map = read_global_map();
+        if let Some(value) = map.get(key) {
+            return Some(value.clone());
+        }
+        // Migrate existing value from the library's app_state once.
+        if let Ok(Some(legacy)) = library.state_get(key) {
+            map.insert(key.to_string(), legacy.clone());
+            let _ = write_global_map(&map);
+            return Some(legacy);
+        }
+        return None;
+    }
+    library.state_get(key).ok().flatten()
+}
+
+fn kv_set(library: &Library, key: &str, value: &str) -> Result<(), String> {
+    if store_path().is_some() {
+        let _guard = ENTITLEMENT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut map = read_global_map();
+        map.insert(key.to_string(), value.to_string());
+        write_global_map(&map)?;
+        return Ok(());
+    }
+    library.state_set(key, value).map_err(|err| err.to_string())
+}
+
+fn kv_clear(library: &Library, key: &str) {
+    if store_path().is_some() {
+        let _guard = ENTITLEMENT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut map = read_global_map();
+        if map.remove(key).is_some() {
+            let _ = write_global_map(&map);
+        }
+    }
+    let _ = library.state_clear(key);
+}
 
 /// Public Polar organization id. Safe to embed in a shipped binary.
 const POLAR_ORG_ID: &str = "2917fbb2-c55b-4bef-90fa-1c391c12abe4";
@@ -108,14 +190,14 @@ fn mask_key(key: &str) -> String {
 }
 
 fn device_id(library: &Library) -> String {
-    if let Ok(Some(id)) = library.state_get(K_DEVICE_ID) {
+    if let Some(id) = kv_get(library, K_DEVICE_ID) {
         if !id.trim().is_empty() {
             return id;
         }
     }
     let seed = format!("{}-{}-{}", hostname(), std::process::id(), now_unix());
     let id = short_hash(&seed);
-    let _ = library.state_set(K_DEVICE_ID, &id);
+    let _ = kv_set(library, K_DEVICE_ID, &id);
     id
 }
 
@@ -151,28 +233,25 @@ fn is_granted(status: &str) -> bool {
     status.eq_ignore_ascii_case("granted")
 }
 
-/// Current entitlement. Never fails: on a database error it reports "expired".
+/// Current entitlement. Never fails: on a storage error it falls back to trial defaults.
 pub fn entitlement(library: &Library) -> Entitlement {
     let now = now_unix();
 
     // Trial clock. First run stamps the start; the "seen" mark guards against a
     // rolled-back system clock (we never let the effective time move backwards).
-    let start = match library.state_get(K_TRIAL_START).ok().flatten() {
+    let start = match kv_get(library, K_TRIAL_START) {
         Some(raw) => raw.parse::<i64>().unwrap_or(now),
         None => {
-            let _ = library.state_set(K_TRIAL_START, &now.to_string());
+            let _ = kv_set(library, K_TRIAL_START, &now.to_string());
             now
         }
     };
-    let seen = library
-        .state_get(K_TRIAL_SEEN)
-        .ok()
-        .flatten()
+    let seen = kv_get(library, K_TRIAL_SEEN)
         .and_then(|raw| raw.parse::<i64>().ok())
         .unwrap_or(now);
     let effective = now.max(seen);
     if effective != seen {
-        let _ = library.state_set(K_TRIAL_SEEN, &effective.to_string());
+        let _ = kv_set(library, K_TRIAL_SEEN, &effective.to_string());
     }
     let elapsed_days = ((effective - start).max(0)) / DAY_SECS;
     let days_left = (TRIAL_DAYS - elapsed_days).max(0);
@@ -180,34 +259,28 @@ pub fn entitlement(library: &Library) -> Entitlement {
     let used = library.media_count().unwrap_or(0);
     // Remember the highest count ever seen, so deleting media cannot extend
     // the trial.
-    let high_water = library
-        .state_get(K_TRIAL_HIGH)
-        .ok()
-        .flatten()
+    let high_water = kv_get(library, K_TRIAL_HIGH)
         .and_then(|raw| raw.parse::<i64>().ok())
         .unwrap_or(0);
     let effective_used = used.max(high_water);
     if effective_used > high_water {
-        let _ = library.state_set(K_TRIAL_HIGH, &effective_used.to_string());
+        let _ = kv_set(library, K_TRIAL_HIGH, &effective_used.to_string());
     }
     let imports_left = (TRIAL_IMPORT_LIMIT - effective_used).max(0);
 
     // Licence.
-    let key = library.state_get(K_LICENSE_KEY).ok().flatten();
-    let status = library.state_get(K_STATUS).ok().flatten().unwrap_or_default();
+    let key = kv_get(library, K_LICENSE_KEY);
+    let status = kv_get(library, K_STATUS).unwrap_or_default();
 
     if let Some(ref key) = key {
         if is_granted(&status) {
-            let last_validated = library
-                .state_get(K_LAST_VALIDATED)
-                .ok()
-                .flatten()
+            let last_validated = kv_get(library, K_LAST_VALIDATED)
                 .and_then(|raw| raw.parse::<i64>().ok())
                 .unwrap_or(0);
             let stale = now - last_validated > OFFLINE_GRACE_SECS;
             let mut ent = Entitlement::base("licensed", days_left, imports_left);
             ent.license_key_masked = Some(mask_key(key));
-            ent.device_label = library.state_get(K_DEVICE_LABEL).ok().flatten();
+            ent.device_label = kv_get(library, K_DEVICE_LABEL);
             // A stored key can always be released, even if no seat was reserved
             // (e.g. the benefit had no activation limit).
             ent.can_deactivate = true;
@@ -228,6 +301,13 @@ pub fn entitlement(library: &Library) -> Entitlement {
     Entitlement::base(mode, days_left, imports_left)
 }
 
+fn allows_unactivated_fallback(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    lower.contains("does not have an activation limit")
+        || lower.contains("no activation limit")
+        || lower.contains("not support activation")
+}
+
 /// Activate a licence key on this device. Requires the network.
 pub fn license_activate(library: &Library, key: &str) -> Result<Entitlement, String> {
     let key = key.trim().to_string();
@@ -243,19 +323,21 @@ pub fn license_activate(library: &Library, key: &str) -> Result<Entitlement, Str
         "label": label,
     });
 
-    // Prefer activation (reserves a device seat). If the benefit has no
-    // activation limit Polar answers 403 — fall back to a plain validation.
+    // Prefer activation (reserves a device seat). Only fall back to plain
+    // validation when Polar explicitly reports the benefit has no activation
+    // limit — never on seat-exhaustion 403 errors.
     let (value, activation_id) = match post_json(POLAR_ACTIVATE, &activate_body) {
         Ok(value) => {
             let id = value.get("id").and_then(|v| v.as_str()).map(|s| s.to_string());
             (value, id)
         }
-        Err(error) => {
+        Err(error) if allows_unactivated_fallback(&error) => {
             let validate_body = serde_json::json!({ "key": key, "organization_id": POLAR_ORG_ID });
             let value = post_json(POLAR_VALIDATE, &validate_body)
                 .map_err(|_| friendly_activation_error(&error))?;
             (value, None)
         }
+        Err(error) => return Err(friendly_activation_error(&error)),
     };
 
     let status = value
@@ -270,17 +352,15 @@ pub fn license_activate(library: &Library, key: &str) -> Result<Entitlement, Str
         ));
     }
 
-    library.state_set(K_LICENSE_KEY, &key).map_err(|e| e.to_string())?;
-    library.state_set(K_STATUS, "granted").map_err(|e| e.to_string())?;
-    library.state_set(K_DEVICE_ID, &did).map_err(|e| e.to_string())?;
-    library.state_set(K_DEVICE_LABEL, &label).map_err(|e| e.to_string())?;
-    library
-        .state_set(K_LAST_VALIDATED, &now_unix().to_string())
-        .map_err(|e| e.to_string())?;
+    kv_set(library, K_LICENSE_KEY, &key)?;
+    kv_set(library, K_STATUS, "granted")?;
+    kv_set(library, K_DEVICE_ID, &did)?;
+    kv_set(library, K_DEVICE_LABEL, &label)?;
+    kv_set(library, K_LAST_VALIDATED, &now_unix().to_string())?;
     if let Some(id) = activation_id {
-        library.state_set(K_ACTIVATION_ID, &id).map_err(|e| e.to_string())?;
+        kv_set(library, K_ACTIVATION_ID, &id)?;
     } else {
-        let _ = library.state_clear(K_ACTIVATION_ID);
+        kv_clear(library, K_ACTIVATION_ID);
     }
 
     let mut ent = entitlement(library);
@@ -305,13 +385,13 @@ fn friendly_activation_error(raw: &str) -> String {
 
 /// Re-check the stored licence against Polar. Safe to call on every launch.
 pub fn license_validate(library: &Library) -> Result<Entitlement, String> {
-    let key = match library.state_get(K_LICENSE_KEY).ok().flatten() {
+    let key = match kv_get(library, K_LICENSE_KEY) {
         Some(key) if !key.trim().is_empty() => key,
         _ => return Ok(entitlement(library)),
     };
 
     let mut body = serde_json::json!({ "key": key, "organization_id": POLAR_ORG_ID });
-    if let Some(activation_id) = library.state_get(K_ACTIVATION_ID).ok().flatten() {
+    if let Some(activation_id) = kv_get(library, K_ACTIVATION_ID) {
         body["activation_id"] = serde_json::Value::String(activation_id);
     }
 
@@ -322,8 +402,8 @@ pub fn license_validate(library: &Library) -> Result<Entitlement, String> {
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string();
-            let _ = library.state_set(K_STATUS, if is_granted(&status) { "granted" } else { &status });
-            let _ = library.state_set(K_LAST_VALIDATED, &now_unix().to_string());
+            let _ = kv_set(library, K_STATUS, if is_granted(&status) { "granted" } else { &status });
+            let _ = kv_set(library, K_LAST_VALIDATED, &now_unix().to_string());
             let mut ent = entitlement(library);
             ent.activations_limit = value.get("limit_activations").and_then(|v| v.as_i64());
             ent.activations_used = value
@@ -343,8 +423,8 @@ pub fn license_validate(library: &Library) -> Result<Entitlement, String> {
 
 /// Release this device's seat and sign the licence out of the app.
 pub fn license_deactivate(library: &Library) -> Result<Entitlement, String> {
-    let key = library.state_get(K_LICENSE_KEY).ok().flatten();
-    let activation_id = library.state_get(K_ACTIVATION_ID).ok().flatten();
+    let key = kv_get(library, K_LICENSE_KEY);
+    let activation_id = kv_get(library, K_ACTIVATION_ID);
 
     if let (Some(key), Some(activation_id)) = (key.as_deref(), activation_id.as_deref()) {
         let body = serde_json::json!({
@@ -362,9 +442,9 @@ pub fn license_deactivate(library: &Library) -> Result<Entitlement, String> {
         }
     }
 
-    let _ = library.state_clear(K_LICENSE_KEY);
-    let _ = library.state_clear(K_ACTIVATION_ID);
-    let _ = library.state_clear(K_STATUS);
-    let _ = library.state_clear(K_LAST_VALIDATED);
+    kv_clear(library, K_LICENSE_KEY);
+    kv_clear(library, K_ACTIVATION_ID);
+    kv_clear(library, K_STATUS);
+    kv_clear(library, K_LAST_VALIDATED);
     Ok(entitlement(library))
 }

@@ -49,6 +49,8 @@ export function ProgressiveMedia({
   useEffect(() => {
     const token = incoming.current + 1;
     incoming.current = token;
+    wantPlay.current = false;
+    setBusy(false);
     setPaused(true);
     setShowingVideo(false);
     setFullReady(null);
@@ -92,9 +94,16 @@ export function ProgressiveMedia({
       return;
     }
     let cancel = false;
-    void playableUrl(item.playFile, item.playUrl).then((url) => {
-      if (!cancel) setBlobSrc(url);
-    });
+    void playableUrl(item.playFile, item.playUrl)
+      .then((url) => {
+        if (!cancel) setBlobSrc(url);
+      })
+      .catch(() => {
+        if (!cancel) {
+          setBlobSrc(null);
+          setBusy(false);
+        }
+      });
     return () => {
       cancel = true;
     };
@@ -156,8 +165,15 @@ export function ProgressiveMedia({
     wantPlay.current = true;
     setBusy(true);
     if (!blobSrc) {
-      const url = await playableUrl(item.playFile, item.playUrl);
-      if (url) setBlobSrc(url);
+      const token = incoming.current;
+      try {
+        const url = await playableUrl(item.playFile, item.playUrl);
+        if (incoming.current !== token) return;
+        if (url) setBlobSrc(url);
+        else setBusy(false);
+      } catch {
+        if (incoming.current === token) setBusy(false);
+      }
       return;
     }
     if (video) await startVideo(video);

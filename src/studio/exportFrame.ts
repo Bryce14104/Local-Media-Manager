@@ -31,14 +31,34 @@ export async function renderExportBlob(
   const sw = Math.max(1, crop.width * image.naturalWidth);
   const sh = Math.max(1, crop.height * image.naturalHeight);
   const scale = Math.min(1, preset.longEdge / Math.max(sw, sh));
+  const dw = Math.max(1, Math.round(sw * scale));
+  const dh = Math.max(1, Math.round(sh * scale));
+  const quarterTurns = ((((item.rotation ?? 0) % 360) + 360) % 360) / 90;
+  const swapAxes = quarterTurns === 1 || quarterTurns === 3;
+  const work = document.createElement("canvas");
+  work.width = dw;
+  work.height = dh;
+  const wctx = work.getContext("2d", { colorSpace: preset.colorSpace === "p3" ? "display-p3" : "srgb" } as CanvasRenderingContext2DSettings);
+  if (!wctx) throw new Error("Could not draw this frame.");
+  wctx.drawImage(image, sx, sy, sw, sh, 0, 0, dw, dh);
+  const pixels = wctx.getImageData(0, 0, dw, dh);
+  wctx.putImageData(applyDevelop(pixels, settings), 0, 0);
+
   const canvas = document.createElement("canvas");
-  canvas.width = Math.max(1, Math.round(sw * scale));
-  canvas.height = Math.max(1, Math.round(sh * scale));
+  canvas.width = swapAxes ? dh : dw;
+  canvas.height = swapAxes ? dw : dh;
   const ctx = canvas.getContext("2d", { colorSpace: preset.colorSpace === "p3" ? "display-p3" : "srgb" } as CanvasRenderingContext2DSettings);
   if (!ctx) throw new Error("Could not draw this frame.");
-  ctx.drawImage(image, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
-  const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height);
-  ctx.putImageData(applyDevelop(pixels, settings), 0, 0);
+  const totalDeg = (item.rotation ?? 0) + (settings.straighten ?? 0);
+  if (totalDeg !== 0) {
+    ctx.save();
+    ctx.translate(canvas.width / 2, canvas.height / 2);
+    ctx.rotate((totalDeg * Math.PI) / 180);
+    ctx.drawImage(work, -dw / 2, -dh / 2);
+    ctx.restore();
+  } else {
+    ctx.drawImage(work, 0, 0);
+  }
   const mark = preset.watermark.trim();
   if (mark) {
     ctx.fillStyle = "rgba(255,255,255,0.72)";

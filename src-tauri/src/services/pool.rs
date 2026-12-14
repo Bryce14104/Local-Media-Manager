@@ -25,8 +25,31 @@ pub fn video_proxy_threads() -> usize {
     catalog_threads().div_ceil(4).clamp(1, 2)
 }
 
+/// Stream of unordered worker results that joins all spawned worker threads on drop.
+pub struct ParallelStream<R> {
+    rx: Option<mpsc::Receiver<R>>,
+    handles: Vec<std::thread::JoinHandle<()>>,
+}
+
+impl<R> Iterator for ParallelStream<R> {
+    type Item = R;
+    fn next(&mut self) -> Option<Self::Item> {
+        self.rx.as_ref()?.recv().ok()
+    }
+}
+
+impl<R> Drop for ParallelStream<R> {
+    fn drop(&mut self) {
+        // Drop the receiver first so workers notice disconnection on send and exit.
+        self.rx.take();
+        for handle in self.handles.drain(..) {
+            let _ = handle.join();
+        }
+    }
+}
+
 /// Run `work` on `items` across `threads` workers. Results arrive as jobs finish.
-pub fn map_unordered<T, R, F>(items: Vec<T>, threads: usize, work: F) -> mpsc::Receiver<R>
+pub fn map_unordered<T, R, F>(items: Vec<T>, threads: usize, work: F) -> ParallelStream<R>
 where
     T: Send + 'static,
     R: Send + 'static,
@@ -34,17 +57,21 @@ where
 {
     let (tx, rx) = mpsc::channel();
     if items.is_empty() {
-        return rx;
+        return ParallelStream {
+            rx: Some(rx),
+            handles: Vec::new(),
+        };
     }
     let threads = threads.clamp(1, items.len());
     let jobs = Arc::new(Mutex::new(items.into_iter()));
     let work = Arc::new(work);
+    let mut handles = Vec::with_capacity(threads);
     eprintln!("shelf index: started {threads} catalog workers");
     for index in 0..threads {
         let tx = tx.clone();
         let jobs = jobs.clone();
         let work = work.clone();
-        let _ = std::thread::Builder::new()
+        if let Ok(handle) = std::thread::Builder::new()
             .name(format!("shelf-catalog-{index}"))
             .stack_size(2 * 1024 * 1024)
             .spawn(move || loop {
@@ -52,10 +79,18 @@ where
                 let Some(job) = job else {
                     break;
                 };
-                let _ = tx.send(work(job));
-            });
+                if tx.send(work(job)).is_err() {
+                    break;
+                }
+            })
+        {
+            handles.push(handle);
+        }
     }
-    rx
+    ParallelStream {
+        rx: Some(rx),
+        handles,
+    }
 }
 
 #[cfg(test)]

@@ -8,6 +8,7 @@ use crate::models::{MediaKind, MediaRecord};
 use image::codecs::jpeg::JpegEncoder;
 use image::{DynamicImage, ExtendedColorType};
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -98,6 +99,32 @@ pub fn preview_import(library: &Library, root: &Path) -> Result<ImportPreview, s
     })
 }
 
+/// Copy every unindexed media file beneath `root` into `destination`, with no preview cap.
+pub fn copy_new_from_root(
+    library: &Library,
+    root: &Path,
+    destination: &Path,
+) -> Result<usize, super::ServiceError> {
+    let volume = volumes::detect(root);
+    let batch = scan_directory(root)?;
+    std::fs::create_dir_all(destination)?;
+    let mut copied = 0usize;
+    for file in batch.files {
+        let path = file.path_string();
+        let known = library.find_by_path(&path)?.is_some()
+            || library
+                .find_by_volume_relative(&volume.fingerprint, &volumes::relative_to(&file.path, &volume.mount))?
+                .is_some();
+        if known || !file.path.is_file() {
+            continue;
+        }
+        let target = crate::db::unique_dest_path(destination, &file.path);
+        std::fs::copy(&file.path, &target)?;
+        copied += 1;
+    }
+    Ok(copied)
+}
+
 pub fn relink_folder(library: &Library, root: &Path) -> Result<RelinkReport, super::ServiceError> {
     let batch = scan_directory(root)?;
     let mut relinked = 0;
@@ -113,14 +140,27 @@ pub fn relink_folder(library: &Library, root: &Path) -> Result<RelinkReport, sup
         let Ok(size) = std::fs::metadata(&file.path).map(|meta| meta.len() as i64) else {
             continue;
         };
-        if let Some(existing) = library.find_by_hash(&hash, size)? {
-            let volume = volumes::detect(&file.path);
-            let volume_id = library.upsert_volume(&volume.fingerprint, &volume.label, &volume.mount)?;
-            let relative = volumes::relative_to(&file.path, &volume.mount);
-            library.set_file_path(existing.id, &path)?;
-            library.set_volume(existing.id, volume_id, &relative)?;
-            relinked += 1;
+        let candidates = library.find_all_by_hash(&hash, size)?;
+        // Only relink a row whose previous original is actually missing on disk so
+        // online duplicates are never hijacked.
+        let Some(existing) = candidates
+            .into_iter()
+            .find(|row| !Path::new(catalog_path(&row.file_path)).is_file())
+        else {
+            continue;
+        };
+        let volume = volumes::detect(&file.path);
+        let volume_id = library.upsert_volume(&volume.fingerprint, &volume.label, &volume.mount)?;
+        let relative = volumes::relative_to(&file.path, &volume.mount);
+        let old_origin = catalog_path(&existing.file_path).to_string();
+        let family = library.find_origin_family(&old_origin)?;
+        for member in family {
+            let suffix = crate::models::virtual_suffix(&member.file_path);
+            let next_path = format!("{path}{suffix}");
+            library.set_file_path(member.id, &next_path)?;
+            library.set_volume(member.id, volume_id, &relative)?;
         }
+        relinked += 1;
     }
     Ok(RelinkReport { relinked, scanned })
 }
@@ -186,7 +226,17 @@ pub fn working_preview(library: &Library, path: &str) -> Result<String, super::S
     let hash = record
         .as_ref()
         .and_then(|row| row.content_hash.clone())
-        .unwrap_or_else(|| format!("work-{}", real.display()));
+        .unwrap_or_else(|| {
+            let mut hasher = Sha256::new();
+            hasher.update(real.to_string_lossy().as_bytes());
+            let digest: String = hasher
+                .finalize()
+                .iter()
+                .take(16)
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            format!("work-{digest}")
+        });
     let dest = thumbnail_dir(library).join(format!("{hash}.work.jpg"));
     if dest.is_file() && dest.metadata().map(|meta| meta.len() > 1000).unwrap_or(false) {
         return Ok(dest.display().to_string());
@@ -275,6 +325,12 @@ pub fn export_travel_library(
     if sqlite.exists() {
         let _ = std::fs::remove_file(&sqlite);
     }
+    for suffix in ["-wal", "-shm"] {
+        let sidecar = dest.join(format!("library.sqlite{suffix}"));
+        if sidecar.exists() {
+            let _ = std::fs::remove_file(&sidecar);
+        }
+    }
     library.vacuum_into(&sqlite)?;
     let packed = Library::open(&sqlite)?;
     if !ids.is_empty() {
@@ -307,7 +363,8 @@ pub fn export_travel_library(
                 }
             }
         }
-        packed.rewrite_thumbnail_path(record.id, &target.display().to_string())?;
+        let relative_thumb = format!("previews/{}", name.to_string_lossy());
+        packed.rewrite_thumbnail_path(record.id, &relative_thumb)?;
     }
     Ok(TravelReport {
         destination: dest.display().to_string(),
@@ -330,14 +387,28 @@ pub fn write_xmp(library: &Library, path: &str) -> Result<XmpReport, super::Serv
     let sidecar = PathBuf::from(format!("{}.xmp", disk.display()));
     if sidecar.exists() {
         // Never clobber a sidecar another app wrote (Lightroom, Capture One,
-        // darktable). Keep the original once as a .bak, then write ours.
-        let backup = PathBuf::from(format!("{}.bak", sidecar.display()));
-        if !backup.exists() {
-            std::fs::rename(&sidecar, &backup)?;
+        // darktable). Back up any external sidecar before replacing it.
+        let existing = std::fs::read_to_string(&sidecar).unwrap_or_default();
+        if !existing.contains("<!-- shelf-xmp -->") {
+            let mut backup = PathBuf::from(format!("{}.bak", sidecar.display()));
+            let mut seq = 1u32;
+            while backup.exists() {
+                backup = PathBuf::from(format!("{}.{seq}.bak", sidecar.display()));
+                seq += 1;
+            }
+            std::fs::copy(&sidecar, &backup)?;
         }
     }
     let xml = xmp_document(&record);
-    std::fs::write(&sidecar, xml)?;
+    let tmp = PathBuf::from(format!("{}.{}.tmp", sidecar.display(), std::process::id()));
+    if let Err(err) = std::fs::write(&tmp, xml) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err.into());
+    }
+    if let Err(err) = super::replace_file(&tmp, &sidecar) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err.into());
+    }
     Ok(XmpReport {
         path: sidecar.display().to_string(),
         wrote: true,
@@ -346,10 +417,19 @@ pub fn write_xmp(library: &Library, path: &str) -> Result<XmpReport, super::Serv
 
 pub fn xmp_document(record: &MediaRecord) -> String {
     let rating = record.rating.unwrap_or(0);
-    let flag = match record.flag.as_deref() {
-        Some("pick") => "Accepted",
-        Some("reject") => "Rejected",
-        _ => "",
+    let (flag_label, flag_good) = match record.flag.as_deref() {
+        Some("pick") => ("Accepted", Some("True")),
+        Some("reject") => ("Rejected", Some("False")),
+        _ => ("", None),
+    };
+    let label_elem = if flag_label.is_empty() {
+        String::new()
+    } else {
+        format!("   <xmp:Label>{flag_label}</xmp:Label>\n")
+    };
+    let good_elem = match flag_good {
+        Some(value) => format!("   <xmpDM:good>{value}</xmpDM:good>\n"),
+        None => String::new(),
     };
     let keywords = record
         .keywords
@@ -368,12 +448,13 @@ pub fn xmp_document(record: &MediaRecord) -> String {
     };
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
+<!-- shelf-xmp -->
 <x:xmpmeta xmlns:x="adobe:ns:meta/">
  <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
   <rdf:Description xmlns:xmp="http://ns.adobe.com/xap/1.0/"
     xmlns:xmpMM="http://ns.adobe.com/xap/1.0/mm/"
+    xmlns:xmpDM="http://ns.adobe.com/xmp/1.0/DynamicMedia/"
     xmlns:dc="http://purl.org/dc/elements/1.1/"
-    xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/"
     xmlns:exif="http://ns.adobe.com/exif/1.0/"
     xmp:Rating="{rating}">
    <dc:description>
@@ -384,8 +465,7 @@ pub fn xmp_document(record: &MediaRecord) -> String {
 {keywords}
     </rdf:Bag>
    </dc:subject>
-   <photoshop:Urgency>{flag}</photoshop:Urgency>
-{gps}  </rdf:Description>
+{label_elem}{good_elem}{gps}  </rdf:Description>
  </rdf:RDF>
 </x:xmpmeta>
 "#
@@ -393,11 +473,20 @@ pub fn xmp_document(record: &MediaRecord) -> String {
 }
 
 fn xml_escape(value: &str) -> String {
-    value
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            '\t' | '\n' | '\r' => out.push(ch),
+            c if (c as u32) < 0x20 => {}
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 pub fn export_subclip(
@@ -405,7 +494,7 @@ pub fn export_subclip(
     path: &str,
     dest: &Path,
 ) -> Result<String, super::ServiceError> {
-    let record = library
+    let mut record = library
         .find_by_path(path)?
         .ok_or_else(|| DbError::NotFound(path.to_string()))?;
     if record.media_kind != MediaKind::Video {
@@ -413,6 +502,7 @@ pub fn export_subclip(
             path.to_string(),
         )));
     }
+    thumbs::attach_sidecars(&mut record);
     let disk = PathBuf::from(catalog_path(&record.file_path));
     let source = if disk.is_file() {
         disk
@@ -460,23 +550,41 @@ pub fn download_originals(
         let mut target = dest.join(name);
         let stem = disk.file_stem().and_then(|s| s.to_str()).unwrap_or("frame");
         let ext = disk.extension().and_then(|s| s.to_str()).unwrap_or("");
+        let disk_canon = std::fs::canonicalize(&disk).unwrap_or_else(|_| disk.clone());
+        let same_file = |candidate: &Path| {
+            candidate == disk
+                || std::fs::canonicalize(candidate)
+                    .map(|canon| canon == disk_canon)
+                    .unwrap_or(false)
+        };
         let mut n = 0u32;
-        while target.exists() && target != disk {
+        while target.exists() && !same_file(&target) {
             n += 1;
-            target = dest.join(format!("{stem}-local{n}.{ext}"));
+            target = if ext.is_empty() {
+                dest.join(format!("{stem}-local{n}"))
+            } else {
+                dest.join(format!("{stem}-local{n}.{ext}"))
+            };
         }
-        if target != disk {
-            std::fs::copy(&disk, &target)?;
+        if !same_file(&target) {
+            let mut part = target.as_os_str().to_owned();
+            part.push(format!(".{}.shelfpart", std::process::id()));
+            let part = PathBuf::from(part);
+            if let Err(err) = std::fs::copy(&disk, &part) {
+                let _ = std::fs::remove_file(&part);
+                return Err(err.into());
+            }
+            if let Err(err) = super::replace_file(&part, &target) {
+                let _ = std::fs::remove_file(&part);
+                return Err(err.into());
+            }
         }
         let volume = volumes::detect(&target);
         let volume_id = library.upsert_volume(&volume.fingerprint, &volume.label, &volume.mount)?;
         let relative = volumes::relative_to(&target, &volume.mount);
         let origin = catalog_path(path).to_string();
-        if let Ok(rows) = library.list_media() {
+        if let Ok(rows) = library.find_origin_family(&origin) {
             for row in rows {
-                if crate::models::catalog_path(&row.file_path) != origin {
-                    continue;
-                }
                 let next = format!("{}{}", target.display(), crate::models::virtual_suffix(&row.file_path));
                 let _ = library.set_file_path(row.id, &next);
                 let _ = library.set_volume(row.id, volume_id, &relative);
@@ -649,5 +757,43 @@ mod tests {
         assert_eq!(report.copied, 1);
         assert!(dest.join("keep.dng").is_file());
         assert!(library.find_by_path(dest.join("keep.dng").to_str().unwrap()).unwrap().is_some());
+    }
+
+    #[test]
+    fn copy_new_from_root_copies_more_than_80_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = crate::db::Library::open(dir.path().join("library.sqlite")).unwrap();
+        let card = dir.path().join("card");
+        std::fs::create_dir(&card).unwrap();
+        for i in 0..95 {
+            std::fs::write(card.join(format!("IMG_{i:04}.jpg")), format!("jpeg-{i}")).unwrap();
+        }
+        let dest = dir.path().join("copied");
+        let copied = copy_new_from_root(&library, &card, &dest).unwrap();
+        assert_eq!(copied, 95);
+        assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 95);
+    }
+
+    #[test]
+    fn relink_skips_online_duplicates_and_updates_virtual_copies() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = crate::db::Library::open(dir.path().join("library.sqlite")).unwrap();
+        let old_dir = dir.path().join("old");
+        let new_dir = dir.path().join("new");
+        std::fs::create_dir(&old_dir).unwrap();
+        std::fs::create_dir(&new_dir).unwrap();
+        let moved_orig = old_dir.join("moved.jpg");
+        std::fs::write(&moved_orig, b"unique-photo-bytes").unwrap();
+        crate::services::index_directory(&library, &old_dir).unwrap();
+        let vcopy = library.clone_virtual(moved_orig.to_str().unwrap()).unwrap();
+        let dest_file = new_dir.join("moved.jpg");
+        std::fs::rename(&moved_orig, &dest_file).unwrap();
+
+        let report = relink_folder(&library, &new_dir).unwrap();
+        assert_eq!(report.relinked, 1);
+        assert!(library.find_by_path(dest_file.to_str().unwrap()).unwrap().is_some());
+        let suffix = crate::models::virtual_suffix(&vcopy.file_path);
+        let updated_vpath = format!("{}{suffix}", dest_file.display());
+        assert!(library.find_by_path(&updated_vpath).unwrap().is_some());
     }
 }

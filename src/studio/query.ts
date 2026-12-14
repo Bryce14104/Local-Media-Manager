@@ -214,10 +214,33 @@ export function upsertFilter(current: ActiveFilter[], filter: Filter): ActiveFil
   return [...kept, { ...filter, id }];
 }
 
+type CompiledFilter = {
+  filter: ActiveFilter;
+  idSet?: Set<string>;
+};
+
+export function compileFilters(filters: ActiveFilter[]): CompiledFilter[] {
+  return filters.map((filter) => {
+    if (
+      filter.kind === "cluster" ||
+      filter.kind === "visual" ||
+      filter.kind === "duplicates" ||
+      filter.kind === "album"
+    ) {
+      return { filter, idSet: new Set(filter.ids) };
+    }
+    return { filter };
+  });
+}
+
+export function filterItems(items: StudioItem[], filters: ActiveFilter[]): StudioItem[] {
+  if (filters.length === 0) return items;
+  const compiled = compileFilters(filters);
+  return items.filter((item) => compiled.every((entry) => matchesOne(item, entry.filter, entry.idSet)));
+}
+
 export function matchesFilters(item: StudioItem, filters: ActiveFilter[]): boolean {
-  return filters
-    .filter((filter) => !(filter.kind === "visual" && filter.ids.length === 0))
-    .every((filter) => matchesOne(item, filter));
+  return filters.every((filter) => matchesOne(item, filter));
 }
 
 export function filterLabel(filter: ActiveFilter): string {
@@ -421,7 +444,7 @@ function parseToken(token: string): Filter | null {
   return { kind: "text", value: token };
 }
 
-function matchesOne(item: StudioItem, filter: Filter): boolean {
+function matchesOne(item: StudioItem, filter: Filter, idSet?: Set<string>): boolean {
   switch (filter.kind) {
     case "rating":
       if (item.rating == null) return false;
@@ -447,9 +470,9 @@ function matchesOne(item: StudioItem, filter: Filter): boolean {
         item.latitude <= filter.north
       );
     case "cluster":
-      return filter.ids.includes(item.id);
+      return idSet ? idSet.has(item.id) : filter.ids.includes(item.id);
     case "visual":
-      return filter.ids.includes(item.id);
+      return idSet ? idSet.has(item.id) : filter.ids.includes(item.id);
     case "subject": {
       const value = filter.value.toLowerCase();
       return item.subjects.some(
@@ -466,7 +489,7 @@ function matchesOne(item: StudioItem, filter: Filter): boolean {
     case "unrated":
       return item.rating == null;
     case "duplicates":
-      return filter.ids.includes(item.id);
+      return idSet ? idSet.has(item.id) : filter.ids.includes(item.id);
     case "recent": {
       const stamp = (item.indexedAt ?? Math.floor(captureMillis(item.capturedAt) / 1000)) * 1000;
       return Date.now() - stamp < 14 * 24 * 60 * 60 * 1000;
@@ -475,7 +498,7 @@ function matchesOne(item: StudioItem, filter: Filter): boolean {
       return item.keywords.some((word) => word.toLowerCase() === filter.value.toLowerCase())
         || item.notes.toLowerCase().includes(filter.value.toLowerCase());
     case "album":
-      return filter.ids.includes(item.id);
+      return idSet ? idSet.has(item.id) : filter.ids.includes(item.id);
     case "volume":
       return item.volumeId === filter.volumeId;
     case "folder": {

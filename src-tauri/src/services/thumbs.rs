@@ -142,7 +142,7 @@ where
 
     let mut ready = Vec::new();
     let mut done = 0;
-    for item in map_unordered(jobs, workers, |job| {
+    for item in map_unordered(jobs, workers, move |job| {
         if super::catalog_control::canceled() {
             return None;
         }
@@ -150,7 +150,7 @@ where
         if super::catalog_control::canceled() {
             return None;
         }
-        build_still_preview(job)
+        build_still_preview(job, force)
     }) {
         if super::catalog_control::canceled() {
             break;
@@ -172,10 +172,10 @@ where
 
     let videos: Vec<ThumbnailReady> = ready
         .iter()
-        .filter(|item| item.media_kind == MediaKind::Video && item.play_path.is_none())
+        .filter(|item| item.media_kind == MediaKind::Video && (force || item.play_path.is_none()))
         .cloned()
         .collect();
-    if !videos.is_empty() {
+    if !videos.is_empty() && !super::catalog_control::canceled() {
         let proxy_workers = video_proxy_threads();
         eprintln!(
             "shelf index: writing {} video proxies on {proxy_workers} workers",
@@ -186,6 +186,9 @@ where
                 return item;
             }
             super::catalog_control::wait_if_paused();
+            if super::catalog_control::canceled() {
+                return item;
+            }
             finish_video_proxy(item)
         }) {
             if super::catalog_control::canceled() {
@@ -209,9 +212,13 @@ struct PreviewJob {
     destination: PathBuf,
 }
 
-fn build_still_preview(job: PreviewJob) -> Option<ThumbnailReady> {
+fn build_still_preview(job: PreviewJob, force: bool) -> Option<ThumbnailReady> {
     let PreviewJob { record, destination } = job;
-    if let Err(error) = write_thumbnail(Path::new(crate::models::catalog_path(&record.file_path)), &destination) {
+    if let Err(error) = write_thumbnail_with_force(
+        Path::new(crate::models::catalog_path(&record.file_path)),
+        &destination,
+        force,
+    ) {
         eprintln!("shelf index: preview failed for {}: {error}", record.file_path);
         return None;
     }
@@ -247,6 +254,54 @@ pub fn attach_sidecars(record: &mut MediaRecord) {
     record.play_path = play;
 }
 
+/// Attach `.720.jpg` / `.1080.jpg` / `.play.mp4` sidecars for a full catalog listing
+/// using one `read_dir` per preview directory instead of 3 `stat()` syscalls per row.
+pub fn attach_sidecars_batch(records: &mut [MediaRecord]) {
+    use std::collections::{HashMap, HashSet};
+    use std::ffi::OsString;
+    let mut dirs: HashMap<PathBuf, HashSet<OsString>> = HashMap::new();
+    for record in records.iter() {
+        let Some(thumb) = record.thumbnail_path.as_deref() else {
+            continue;
+        };
+        let parent = Path::new(thumb).parent().unwrap_or_else(|| Path::new("."));
+        if dirs.contains_key(parent) {
+            continue;
+        }
+        let entries = std::fs::read_dir(parent)
+            .ok()
+            .map(|iter| iter.flatten().map(|entry| entry.file_name()).collect())
+            .unwrap_or_default();
+        dirs.insert(parent.to_path_buf(), entries);
+    }
+    for record in records {
+        let Some(thumb) = record.thumbnail_path.as_deref() else {
+            continue;
+        };
+        let thumb_path = Path::new(thumb);
+        let parent = thumb_path.parent().unwrap_or_else(|| Path::new("."));
+        let Some(entries) = dirs.get(parent) else {
+            continue;
+        };
+        let stem = thumb_path.file_stem().unwrap_or_default().to_string_lossy();
+        let p720 = OsString::from(format!("{stem}.720.jpg"));
+        let p1080 = OsString::from(format!("{stem}.1080.jpg"));
+        let play = OsString::from(format!("{stem}.play.mp4"));
+        record.proxy_path = if entries.contains(&p720) {
+            Some(parent.join(p720).to_string_lossy().into_owned())
+        } else if entries.contains(&p1080) {
+            Some(parent.join(p1080).to_string_lossy().into_owned())
+        } else {
+            None
+        };
+        record.play_path = if entries.contains(&play) {
+            Some(parent.join(play).to_string_lossy().into_owned())
+        } else {
+            None
+        };
+    }
+}
+
 fn sidecar_ready(thumb: &Path) -> (Option<String>, Option<String>) {
     let proxy = existing_file(&proxy_path(thumb)).or_else(|| existing_file(&legacy_proxy_path(thumb)));
     (proxy, existing_file(&play_path(thumb)))
@@ -272,11 +327,15 @@ pub fn play_path(thumbnail: &Path) -> PathBuf {
 }
 
 pub fn write_thumbnail(source: &Path, destination: &Path) -> Result<(), ThumbError> {
+    write_thumbnail_with_force(source, destination, false)
+}
+
+pub fn write_thumbnail_with_force(source: &Path, destination: &Path, force: bool) -> Result<(), ThumbError> {
     if let Some(parent) = destination.parent() {
         std::fs::create_dir_all(parent).map_err(|err| ThumbError::Io(err.to_string()))?;
     }
-    let need_thumb = !valid_jpeg(destination);
-    let need_proxy = !valid_jpeg(&proxy_path(destination));
+    let need_thumb = force || !valid_jpeg(destination);
+    let need_proxy = force || !valid_jpeg(&proxy_path(destination));
     if need_thumb || need_proxy {
         let image = trim_preview(decode_preview(source)?);
         if need_proxy {
@@ -324,15 +383,23 @@ fn save_jpeg(image: &DynamicImage, destination: &Path) -> Result<(), ThumbError>
     static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
     let unique = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     let tmp = destination.with_extension(format!("part{unique}.jpg"));
-    {
+    let write_res = (|| {
         let mut file = File::create(&tmp).map_err(|err| ThumbError::Io(err.to_string()))?;
         let rgb = image.to_rgb8();
         let mut encoder = JpegEncoder::new_with_quality(&mut file, jpeg_quality());
         encoder
             .encode(rgb.as_raw(), rgb.width(), rgb.height(), ExtendedColorType::Rgb8)
-            .map_err(|err| ThumbError::Decode(err.to_string()))?;
+            .map_err(|err| ThumbError::Decode(err.to_string()))
+    })();
+    if let Err(error) = write_res {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(error);
     }
-    std::fs::rename(&tmp, destination).map_err(|err| ThumbError::Io(err.to_string()))
+    if let Err(error) = super::replace_file(&tmp, destination) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(ThumbError::Io(error.to_string()));
+    }
+    Ok(())
 }
 
 fn valid_jpeg(path: &Path) -> bool {
@@ -419,7 +486,7 @@ fn decode_jpeg_preview(source: &Path) -> Result<DynamicImage, ThumbError> {
         PixelFormat::CMYK32 | PixelFormat::L16 => None,
     };
     let image = image.ok_or_else(|| ThumbError::Decode("could not pack jpeg pixels".into()))?;
-    Ok(trim_preview(image))
+    Ok(image)
 }
 
 fn trim_preview(image: DynamicImage) -> DynamicImage {
@@ -480,7 +547,7 @@ fn column_looks_like_jpeg_padding(image: &RgbImage, x: u32) -> bool {
     chroma /= samples;
     green_push /= samples;
     let spread = spread_max - spread_min;
-    (chroma > 90.0 && spread < 48.0) || green_push > 36.0
+    (chroma > 170.0 && spread < 18.0) || (green_push > 100.0 && spread < 20.0)
 }
 
 fn is_video(kind: &str) -> bool {
@@ -583,8 +650,10 @@ fn grab_at(bin: &Path, source: &Path, seek: &str, out: &Path) -> bool {
 }
 
 pub fn write_playable(source: &Path, destination: &Path) -> Result<(), ThumbError> {
+    static PLAY_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
     let bin = ffmpeg_bin().ok_or_else(|| ThumbError::Decode("ffmpeg is not installed".into()))?;
-    let tmp = destination.with_extension("part.mp4");
+    let unique = PLAY_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp = destination.with_extension(format!("part{unique}.mp4"));
     let mut encoders = Vec::new();
     if cfg!(target_os = "macos") {
         encoders.push(VideoEncoder::VideoToolbox);
@@ -592,7 +661,10 @@ pub fn write_playable(source: &Path, destination: &Path) -> Result<(), ThumbErro
     encoders.push(VideoEncoder::X264);
     for encoder in encoders {
         if transcode(&bin, source, &tmp, encoder) && mp4_file(&tmp) {
-            std::fs::rename(&tmp, destination).map_err(|err| ThumbError::Io(err.to_string()))?;
+            if let Err(err) = super::replace_file(&tmp, destination) {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(ThumbError::Io(err.to_string()));
+            }
             return Ok(());
         }
         let _ = std::fs::remove_file(&tmp);
@@ -689,6 +761,69 @@ pub fn extract_largest_jpeg(path: &Path) -> Option<Vec<u8>> {
     largest_jpeg(&bytes)
 }
 
+pub(crate) fn find_jpeg_end(bytes: &[u8], start: usize) -> Option<usize> {
+    if start + 3 >= bytes.len() || bytes[start] != 0xff || bytes[start + 1] != 0xd8 {
+        return None;
+    }
+    // If real JPEG markers follow SOI, walk segment lengths to skip embedded EXIF
+    // thumbnails inside APP1/APP2 before scanning for EOI after SOS.
+    if bytes[start + 2] == 0xff && bytes[start + 3] != 0x00 && bytes[start + 3] != 0xd8 {
+        let mut pos = start + 2;
+        while pos + 1 < bytes.len() {
+            if bytes[pos] != 0xff {
+                break;
+            }
+            while pos < bytes.len() && bytes[pos] == 0xff {
+                pos += 1;
+            }
+            if pos >= bytes.len() {
+                return None;
+            }
+            let marker = bytes[pos];
+            pos += 1;
+            if marker == 0xd9 {
+                return Some(pos);
+            }
+            if marker == 0x01 || (0xd0..=0xd8).contains(&marker) {
+                continue;
+            }
+            if pos + 1 >= bytes.len() {
+                return None;
+            }
+            let seg_len = u16::from_be_bytes([bytes[pos], bytes[pos + 1]]) as usize;
+            if seg_len < 2 || pos + seg_len > bytes.len() {
+                break;
+            }
+            pos += seg_len;
+            if marker == 0xda {
+                // Entropy-coded scan data: find unstuffed 0xFF 0xD9 EOI.
+                while pos + 1 < bytes.len() {
+                    if bytes[pos] == 0xff {
+                        let next = bytes[pos + 1];
+                        if next == 0xd9 {
+                            return Some(pos + 2);
+                        }
+                        if next == 0x00 || (0xd0..=0xd7).contains(&next) {
+                            pos += 2;
+                            continue;
+                        }
+                    }
+                    pos += 1;
+                }
+                return None;
+            }
+        }
+    }
+    let mut end = start + 2;
+    while end + 1 < bytes.len() {
+        if bytes[end] == 0xff && bytes[end + 1] == 0xd9 {
+            return Some(end + 2);
+        }
+        end += 1;
+    }
+    None
+}
+
 fn largest_jpeg(bytes: &[u8]) -> Option<Vec<u8>> {
     let mut best: Option<Vec<u8>> = None;
     let mut index = 0;
@@ -697,21 +832,15 @@ fn largest_jpeg(bytes: &[u8]) -> Option<Vec<u8>> {
             index += 1;
             continue;
         }
-        let mut end = index + 2;
-        while end + 1 < bytes.len() {
-            if bytes[end] == 0xff && bytes[end + 1] == 0xd9 {
-                let slice = &bytes[index..end + 2];
-                if slice.len() >= MIN_EMBEDDED && best.as_ref().is_none_or(|current| slice.len() > current.len()) {
-                    best = Some(slice.to_vec());
-                }
-                index = end + 2;
-                break;
-            }
-            end += 1;
+        let Some(end) = find_jpeg_end(bytes, index) else {
+            index += 2;
+            continue;
+        };
+        let slice = &bytes[index..end];
+        if slice.len() >= MIN_EMBEDDED && best.as_ref().is_none_or(|current| slice.len() > current.len()) {
+            best = Some(slice.to_vec());
         }
-        if end + 1 >= bytes.len() {
-            break;
-        }
+        index = end;
     }
     best
 }
@@ -724,9 +853,8 @@ fn read_capped(path: &Path) -> std::io::Result<Vec<u8>> {
         file.read_to_end(&mut bytes)?;
         return Ok(bytes);
     }
-    let mut head = vec![0_u8; 24 * 1024 * 1024];
-    let read = file.read(&mut head)?;
-    head.truncate(read);
+    let mut head = Vec::with_capacity(24 * 1024 * 1024);
+    file.by_ref().take(24 * 1024 * 1024).read_to_end(&mut head)?;
     file.seek(SeekFrom::End(-8 * 1024 * 1024))?;
     let mut tail = Vec::new();
     file.read_to_end(&mut tail)?;
@@ -807,29 +935,27 @@ fn ffprobe_bin() -> Option<PathBuf> {
 
 pub fn write_subclip(source: &Path, dest: &Path, start_ms: i64, end_ms: Option<i64>) -> Result<(), ThumbError> {
     let bin = ffmpeg_bin().ok_or_else(|| ThumbError::Decode("ffmpeg is not installed".into()))?;
+    let clamped_start = start_ms.max(0);
+    if let Some(end) = end_ms
+        && end <= clamped_start
+    {
+        return Err(ThumbError::Decode("mark-out must be after mark-in".into()));
+    }
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent).map_err(|err| ThumbError::Io(err.to_string()))?;
     }
-    let start = format!("{}", start_ms.max(0) as f64 / 1000.0);
-    let mut args = vec![
-        "-hide_banner".into(),
-        "-loglevel".into(),
-        "error".into(),
-        "-nostdin".into(),
-        "-y".into(),
-        "-ss".into(),
-        start,
-        "-i".into(),
-        source.display().to_string(),
-    ];
+    let start = format!("{}", clamped_start as f64 / 1000.0);
+    let mut command = Command::new(bin);
+    command
+        .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-ss", &start, "-i"])
+        .arg(source);
     if let Some(end) = end_ms {
-        let duration = (end.max(start_ms) - start_ms) as f64 / 1000.0;
-        args.push("-t".into());
-        args.push(format!("{duration}"));
+        let duration = (end - clamped_start) as f64 / 1000.0;
+        command.args(["-t", &format!("{duration}")]);
     }
-    args.extend(["-c".into(), "copy".into(), dest.display().to_string()]);
-    let status = Command::new(bin)
-        .args(&args)
+    let status = command
+        .args(["-c", "copy"])
+        .arg(dest)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

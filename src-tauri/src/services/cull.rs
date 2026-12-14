@@ -21,11 +21,19 @@ pub fn score_library(library: &Library) -> usize {
     let mut previous: Option<(Vec<f32>, i64)> = None;
     let mut ordered = media;
     ordered.sort_by_key(|row| row.captured_at.unwrap_or(row.modified_at));
+    let mut updates: Vec<(i64, Option<&'static str>)> = Vec::new();
     for record in ordered {
+        if super::catalog_control::canceled() {
+            break;
+        }
+        super::catalog_control::wait_if_paused();
+        if super::catalog_control::canceled() {
+            break;
+        }
         if record.media_kind == MediaKind::Video {
             continue;
         }
-        let mut hint: Option<&str> = None;
+        let mut hint: Option<&'static str> = None;
         if let Some(path) = record.thumbnail_path.as_deref()
             && Path::new(path).is_file()
             && let Some(stats) = frame_stats(Path::new(path))
@@ -43,12 +51,15 @@ pub fn score_library(library: &Library) -> usize {
             }
             previous = Some((embed, record.captured_at.unwrap_or(record.modified_at)));
         }
-        if let Some(value) = hint {
-            let _ = library.set_cull_hint(record.id, Some(value));
+        if hint.is_some() {
             scored += 1;
-        } else {
-            let _ = library.set_cull_hint(record.id, None);
         }
+        if record.cull_hint.as_deref() != hint {
+            updates.push((record.id, hint));
+        }
+    }
+    if !updates.is_empty() {
+        let _ = library.set_cull_hints_batch(&updates);
     }
     scored
 }
@@ -125,7 +136,7 @@ fn to_gray(pixels: &[u8], format: PixelFormat, width: usize, height: usize) -> O
 }
 
 fn score_gray(gray: &[u8], width: usize, height: usize) -> FrameStats {
-    if gray.is_empty() || width < 3 || height < 3 {
+    if gray.is_empty() || width < 3 || height < 3 || gray.len() < width.saturating_mul(height) {
         return FrameStats {
             mean: 0.0,
             laplacian: 0.0,

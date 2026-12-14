@@ -9,21 +9,20 @@ export type BurstGroup = {
 };
 
 export function burstGroups(items: StudioItem[]): BurstGroup[] {
-  const ordered = [...items].sort((left, right) => captureMillis(left.capturedAt) - captureMillis(right.capturedAt));
-  const groups: BurstGroup[] = [];
-  for (const item of ordered) {
+  const ordered = items
+    .map((item) => ({ item, ms: captureMillis(item.capturedAt) }))
+    .sort((left, right) => left.ms - right.ms);
+  const groups: { id: string; items: StudioItem[]; lastMs: number }[] = [];
+  for (const { item, ms } of ordered) {
     const last = groups[groups.length - 1];
-    const stamp = captureMillis(item.capturedAt);
-    if (
-      last &&
-      stamp - captureMillis(last.items[last.items.length - 1]?.capturedAt ?? item.capturedAt) <= GAP_MS
-    ) {
+    if (last && ms - last.lastMs <= GAP_MS) {
       last.items.push(item);
+      last.lastMs = ms;
       continue;
     }
-    groups.push({ id: `burst-${item.id}`, items: [item] });
+    groups.push({ id: `burst-${item.id}`, items: [item], lastMs: ms });
   }
-  return groups;
+  return groups.map(({ id, items: members }) => ({ id, items: members }));
 }
 
 export function collapseBursts(items: StudioItem[]): StudioItem[] {

@@ -15,22 +15,13 @@ use thiserror::Error;
 use crate::db::{DbError, Library, VisionTarget};
 use crate::models::{AiSearchHit, ExifSnapshot};
 
-const INPUT: u32 = 640;
-const FACE_SCORE: f32 = 0.6;
-const FACE_NMS: f32 = 0.3;
-/// Cosine similarity used by OpenCV's SFace matcher for the same person.
-pub const SAME_PERSON: f32 = 0.36;
-const STRIDES: [u32; 3] = [8, 16, 32];
-const RIGHT_EYE: (f32, f32) = (38.2946, 51.6963);
-const LEFT_EYE: (f32, f32) = (73.5318, 51.5014);
 pub use super::vocab::CONCEPTS;
 
+#[cfg(test)]
 use super::vocab::{
     aliases_for_label, concept_index, concepts_for_class, extra_words_from_class_name, imagenet_name,
     kind_for_concept,
 };
-
-const CONCEPT_FLOOR: f32 = 0.08;
 
 const _: () = assert!(CONCEPTS.len() == crate::models::VISUAL_CONCEPTS);
 const _: () = assert!(crate::models::VISUAL_EMBEDDING_FLOATS == crate::models::CLIP_DIM);
@@ -218,34 +209,8 @@ fn store_frame(
     labels: &[(String, String, f32)],
     embedding: &[f32],
 ) -> Result<(), VisionError> {
-    let _ = library.clear_file_vision(media_id);
-    library.replace_labels(media_id, labels)?;
-    library.upsert_embedding(media_id, embedding)?;
-    library.mark_vision(media_id)?;
+    library.store_vision_frame(media_id, labels, embedding)?;
     Ok(())
-}
-
-fn note_person(labels: &mut Vec<(String, String, f32)>, embedding: &mut [f32]) {
-    if !labels.iter().any(|(_, label, _)| label == "person") {
-        labels.push(("object".to_string(), "person".to_string(), 1.0));
-    }
-    let Some(index) = concept_index("person") else {
-        return;
-    };
-    let slot = crate::models::IMAGENET_DIM + index;
-    if slot < embedding.len() {
-        embedding[slot] = embedding[slot].max(1.0);
-    }
-}
-
-fn center_crop(image: &RgbImage) -> RgbImage {
-    let width = image.width().max(1);
-    let height = image.height().max(1);
-    let crop_width = ((width as f32) * 0.62).max(1.0) as u32;
-    let crop_height = ((height as f32) * 0.62).max(1.0) as u32;
-    let x = width.saturating_sub(crop_width) / 2;
-    let y = height.saturating_sub(crop_height) / 2;
-    image::imageops::crop_imm(image, x, y, crop_width.min(width), crop_height.min(height)).to_image()
 }
 
 pub fn search_embeddings(library: &Library, query: &str) -> Result<Vec<AiSearchHit>, VisionError> {
@@ -334,7 +299,7 @@ fn load_pixels(target: &VisionTarget) -> Option<RgbImage> {
     {
         return Some(image.to_rgb8());
     }
-    let path = Path::new(&target.file_path);
+    let path = Path::new(crate::models::catalog_path(&target.file_path));
     if !path.is_file() {
         return None;
     }
@@ -386,6 +351,7 @@ pub fn cosine(left: &[f32], right: &[f32]) -> f32 {
     if denom == 0.0 { 0.0 } else { dot / denom }
 }
 
+#[cfg(test)]
 fn nearest(embedding: &[f32], known: &[(i64, Vec<f32>)]) -> Option<(i64, f32)> {
     known
         .iter()
@@ -455,7 +421,8 @@ fn scene_tags(image: &RgbImage) -> Vec<Tag> {
     }
 
     let mut tags = Vec::new();
-    if let Some(score) = sunset_score(image) {
+    let sunset = sunset_score(image);
+    if let Some(score) = sunset {
         tags.push(Tag {
             kind: "scene",
             label: "sunset".into(),
@@ -472,7 +439,7 @@ fn scene_tags(image: &RgbImage) -> Vec<Tag> {
     }
     let sand_ratio: f32 = if ground_count > 0.0 { sand / ground_count } else { 0.0 };
     let sky_ratio: f32 = if sky_count > 0.0 { sky_blue / sky_count } else { 0.0 };
-    if sky_ratio > 0.55 && sunset_score(image).is_none() {
+    if sky_ratio > 0.55 && sunset.is_none() {
         tags.push(Tag {
             kind: "scene",
             label: "sky".into(),
@@ -654,178 +621,7 @@ pub fn drone_camera(text: &str) -> bool {
         .any(|hint| lower.contains(hint))
 }
 
-fn probabilities_from_logits(logits: &[f32]) -> Vec<f32> {
-    if logits.is_empty() {
-        return Vec::new();
-    }
-    let max = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-    let mut probabilities: Vec<f32> = logits.iter().map(|value| (value - max).exp()).collect();
-    let sum: f32 = probabilities.iter().sum();
-    if sum > 0.0 {
-        for value in &mut probabilities {
-            *value /= sum;
-        }
-    }
-    probabilities
-}
-
-pub fn embedding_from_probabilities(probabilities: &[f32]) -> Vec<f32> {
-    let mut embedding = vec![0.0; CONCEPTS.len()];
-    for (index, probability) in probabilities.iter().copied().enumerate() {
-        if probability <= 0.0 {
-            continue;
-        }
-        if (151..=268).contains(&index) {
-            bump(&mut embedding, "dog", probability);
-        } else if (281..=285).contains(&index) {
-            bump(&mut embedding, "cat", probability);
-        } else if (80..=100).contains(&index) || index == 145 || index == 146 {
-            bump(&mut embedding, "bird", probability);
-        } else if (269..=297).contains(&index)
-            || index == 340
-            || (342..=344).contains(&index)
-            || (346..=355).contains(&index)
-        {
-            bump(&mut embedding, "wildlife", probability);
-        } else if index == 339 {
-            bump(&mut embedding, "horse", probability);
-        }
-        for noun in concepts_for_class(index) {
-            bump(&mut embedding, noun, probability);
-        }
-    }
-    embedding
-}
-
-pub fn visual_vector(probabilities: &[f32], concepts: &[f32]) -> Vec<f32> {
-    let mut embedding = vec![0.0; crate::models::VISUAL_EMBEDDING_FLOATS];
-    for (index, probability) in probabilities.iter().take(crate::models::IMAGENET_DIM).enumerate() {
-        embedding[index] = *probability;
-    }
-    let derived = embedding_from_probabilities(probabilities);
-    for index in 0..CONCEPTS.len() {
-        let from_model = derived.get(index).copied().unwrap_or(0.0);
-        let from_pixels = concepts.get(index).copied().unwrap_or(0.0);
-        embedding[crate::models::IMAGENET_DIM + index] = from_model.max(from_pixels);
-    }
-    embedding
-}
-
-pub fn embedding_match(image: &[f32], query: &[f32]) -> Option<f32> {
-    if image.len() != query.len() || query.iter().all(|value| *value == 0.0) {
-        return None;
-    }
-    let mut mass = 0.0;
-    for (image_value, query_value) in image.iter().zip(query) {
-        if *query_value > 0.0 {
-            mass += *image_value;
-        }
-    }
-    if mass < 0.03 {
-        return None;
-    }
-    let score = cosine(image, query);
-    if score >= 0.04 { Some(score) } else { None }
-}
-
-fn bump(embedding: &mut [f32], label: &str, amount: f32) {
-    bump_at(embedding, label, amount);
-}
-
-fn bump_at(embedding: &mut [f32], label: &str, amount: f32) {
-    if let Some(index) = concept_index(label) {
-        if let Some(slot) = embedding.get_mut(index) {
-            *slot = (*slot + amount).min(1.0);
-        }
-    }
-}
-
-fn fold_tags(embedding: &mut [f32], tags: &[Tag]) {
-    for tag in tags {
-        bump(embedding, &tag.label, tag.score);
-    }
-}
-
-fn matched_concepts(image: &[f32], query: &[f32]) -> String {
-    let start = crate::models::IMAGENET_DIM;
-    let mut names = Vec::new();
-    for index in 0..CONCEPTS.len() {
-        let image_value = image.get(start + index).copied().unwrap_or(0.0);
-        let query_value = query.get(start + index).copied().unwrap_or(0.0);
-        if query_value > 0.0 && image_value >= CONCEPT_FLOOR {
-            names.push(CONCEPTS[index].to_string());
-        }
-    }
-    if names.is_empty() {
-        let mut best: Option<(usize, f32)> = None;
-        for index in 0..start.min(image.len()) {
-            if query.get(index).copied().unwrap_or(0.0) <= 0.0 || image[index] <= 0.0 {
-                continue;
-            }
-            best = Some(match best {
-                Some((previous, score)) if score >= image[index] => (previous, score),
-                _ => (index, image[index]),
-            });
-        }
-        if let Some((index, _)) = best
-            && let Some(name) = imagenet_name(index)
-        {
-            names.push(name.to_string());
-        }
-    }
-    if names.is_empty() {
-        "embedding".to_string()
-    } else {
-        names.join(", ")
-    }
-}
-
-fn tags_from_probabilities(probabilities: &[f32]) -> Vec<Tag> {
-    if probabilities.is_empty() {
-        return Vec::new();
-    }
-    let mut order: Vec<usize> = (0..probabilities.len()).collect();
-    order.sort_by(|&left, &right| {
-        probabilities[right]
-            .partial_cmp(&probabilities[left])
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-    let mut tags = Vec::new();
-    for (rank, index) in order.into_iter().take(20).enumerate() {
-        let score = probabilities[index];
-        let useful = is_family(index) || !concepts_for_class(index).is_empty();
-        if score < 0.012 && !(useful && score >= 0.006) {
-            continue;
-        }
-        if rank >= 12 && !useful {
-            continue;
-        }
-        tags.extend(tags_for_class(index, score));
-    }
-    let mut tags = dedupe_tags(tags);
-    tags.sort_by(|left, right| {
-        right
-            .score
-            .partial_cmp(&left.score)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-    tags.truncate(28);
-    tags
-}
-
-fn is_family(index: usize) -> bool {
-    (151..=268).contains(&index)
-        || (281..=285).contains(&index)
-        || (80..=100).contains(&index)
-        || index == 145
-        || index == 146
-        || (269..=297).contains(&index)
-        || index == 340
-        || (342..=344).contains(&index)
-        || (346..=355).contains(&index)
-        || index == 339
-}
-
+#[cfg(test)]
 fn kind_for_index(index: usize) -> &'static str {
     if (151..=268).contains(&index) || (281..=285).contains(&index) {
         "pet"
@@ -850,6 +646,7 @@ fn kind_for_index(index: usize) -> &'static str {
     }
 }
 
+#[cfg(test)]
 fn tags_for_class(index: usize, score: f32) -> Vec<Tag> {
     let mut tags = Vec::new();
     for noun in concepts_for_class(index) {
@@ -913,6 +710,7 @@ mod tests {
 
     #[test]
     fn same_embedding_clusters_and_opposites_do_not() {
+        const SAME_PERSON: f32 = 0.36;
         let known = vec![(7_i64, vec![1.0, 0.0, 0.0])];
         let close = nearest(&[0.9, 0.1, 0.0], &known).unwrap();
         assert_eq!(close.0, 7);

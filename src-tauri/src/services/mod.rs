@@ -17,20 +17,32 @@ mod vocab;
 mod vision;
 pub mod volumes;
 
-pub use catalog_control::{begin_job, canceled, request_cancel, set_paused};
+pub use catalog_control::{begin_job, canceled, request_cancel, set_paused, wait_if_paused};
+pub use clip::set_models_dir;
 pub use library_ops::{
-    clone_virtual, download_originals, eject_volume, export_subclip, export_travel_library, fill_video_meta,
-    library_health, preview_import, relink_folder, write_xmp, working_preview, DownloadReport, ImportPreview,
-    LibraryHealth, RelinkReport, TravelReport, XmpReport,
+    clone_virtual, copy_new_from_root, download_originals, eject_volume, export_subclip, export_travel_library,
+    fill_video_meta, library_health, preview_import, relink_folder, write_xmp, working_preview, DownloadReport,
+    ImportPreview, LibraryHealth, RelinkReport, TravelReport, XmpReport,
 };
 pub use thumbs::{
-    attach_sidecars, extract_largest_jpeg, ffmpeg_available, generate_previews,
+    attach_sidecars, attach_sidecars_batch, extract_largest_jpeg, ffmpeg_available, generate_previews,
 };
 pub use vision::{recognize_library, search_embeddings, similar_to, warm_vision};
 pub use cull::score_library as score_cull;
 pub use entitlement::{
-    entitlement, license_activate, license_deactivate, license_validate, Entitlement,
+    entitlement, license_activate, license_deactivate, license_validate, set_entitlement_dir, Entitlement,
 };
+
+/// Atomically replace `dest` with `tmp`, working around Windows' `rename` refusal on existing targets.
+pub(crate) fn replace_file(tmp: &Path, dest: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        if dest.exists() {
+            let _ = std::fs::remove_file(dest);
+        }
+    }
+    std::fs::rename(tmp, dest)
+}
 pub use update::{check as check_for_update, UpdateCheck};
 pub use settings::{apply as apply_settings, load as load_settings, save as save_settings, Settings};
 pub use backup::{
@@ -46,7 +58,7 @@ use std::time::Instant;
 use thiserror::Error;
 
 use crate::models::ExifSnapshot;
-use capture::{capture_unix, unix_to_iso};
+use capture::{capture_unix_with_exif, unix_to_iso};
 use exif::read_exif;
 use scanner::{ScanError, describe_file, hash_file, scan_directory};
 
@@ -246,9 +258,10 @@ where
     let mut errors = Vec::new();
     let mut done = 0;
     let mut to_hash = Vec::new();
+    let mut volume_ids: HashMap<String, i64> = HashMap::new();
 
     for file in files {
-        match plan_index(library, file) {
+        match plan_index(library, file, &mut volume_ids) {
             Ok(IndexPlan::Unchanged) => {
                 unchanged += 1;
                 done += 1;
@@ -311,10 +324,21 @@ struct HashResult {
     payload: Result<(String, Option<i64>, Option<String>, Option<String>), String>,
 }
 
-fn plan_index(library: &Library, file: &crate::models::ScannedFile) -> Result<IndexPlan, ServiceError> {
+fn plan_index(
+    library: &Library,
+    file: &crate::models::ScannedFile,
+    volume_ids: &mut HashMap<String, i64>,
+) -> Result<IndexPlan, ServiceError> {
     let path = file.path_string();
     let volume = volumes::detect(&file.path);
-    let volume_id = library.upsert_volume(&volume.fingerprint, &volume.label, &volume.mount)?;
+    let volume_id = match volume_ids.get(&volume.fingerprint).copied() {
+        Some(id) => id,
+        None => {
+            let id = library.upsert_volume(&volume.fingerprint, &volume.label, &volume.mount)?;
+            volume_ids.insert(volume.fingerprint.clone(), id);
+            id
+        }
+    };
     let relative = volumes::relative_to(&file.path, &volume.mount);
 
     let mut existing = library.find_by_path(&path)?;
@@ -327,29 +351,14 @@ fn plan_index(library: &Library, file: &crate::models::ScannedFile) -> Result<In
         }
     }
     if let Some(existing) = existing {
-        library.set_volume(existing.id, volume_id, &relative)?;
+        if existing.volume_id != Some(volume_id) || existing.relative_path.as_deref() != Some(relative.as_str()) {
+            library.set_volume(existing.id, volume_id, &relative)?;
+        }
         let same_size = i64::try_from(file.file_size)
             .ok()
             .is_some_and(|size| size == existing.file_size);
         if same_size && existing.modified_at == file.modified_at && existing.content_hash.is_some()
         {
-            if existing.captured_at.is_none()
-                && let Some(unix) = capture_unix(&file.path)
-            {
-                library.set_captured_at(&path, unix)?;
-            }
-            let missing_gps = existing
-                .exif
-                .as_ref()
-                .is_none_or(|exif| exif.latitude.is_none() || exif.longitude.is_none());
-            if missing_gps
-                && let Ok(Some(fresh)) = read_exif(&file.path)
-                && fresh.latitude.is_some()
-                && fresh.longitude.is_some()
-                && let Ok(json) = serde_json::to_string(&fresh)
-            {
-                library.set_exif_json(&path, &json)?;
-            }
             return Ok(IndexPlan::Unchanged);
         }
     }
@@ -369,21 +378,19 @@ fn hash_index_job(job: HashJob) -> HashResult {
     let path = Path::new(&job.path);
     let payload = (|| {
         let hash = hash_file(path)?;
-        let captured_at = capture_unix(path);
-        let (exif_json, note) = match read_exif(path) {
-            Ok(snapshot) => {
-                let mut snapshot = snapshot.filter(|item| !item.is_empty());
-                if let Some(unix) = captured_at {
-                    let entry = snapshot.get_or_insert_with(ExifSnapshot::default);
-                    entry.captured_at = Some(unix_to_iso(unix));
-                }
-                let json = match snapshot {
-                    Some(snapshot) => Some(serde_json::to_string(&snapshot)?),
-                    None => None,
-                };
-                (json, None)
-            }
+        let (exif_result, note) = match read_exif(path) {
+            Ok(snapshot) => (snapshot.filter(|item| !item.is_empty()), None),
             Err(err) => (None, Some(format!("{}: {err}", job.path))),
+        };
+        let captured_at = capture_unix_with_exif(path, exif_result.as_ref());
+        let mut snapshot = exif_result;
+        if let Some(unix) = captured_at {
+            let entry = snapshot.get_or_insert_with(ExifSnapshot::default);
+            entry.captured_at = Some(unix_to_iso(unix));
+        }
+        let exif_json = match snapshot {
+            Some(snapshot) => Some(serde_json::to_string(&snapshot)?),
+            None => None,
         };
         Ok::<_, ServiceError>((hash, captured_at, exif_json, note))
     })()
@@ -412,6 +419,13 @@ where
     });
     match outcome {
         Ok(notes) => {
+            library.mark_concepts_dirty();
+            let by_id: HashMap<i64, VolumeRecord> = library
+                .list_volumes()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|volume| (volume.id, volume))
+                .collect();
             for note in notes {
                 match note {
                     Ok(IndexOutcome::Indexed { note, path }) => {
@@ -420,7 +434,7 @@ where
                             push_note(errors, note);
                         }
                         if let Ok(Some(mut record)) = library.find_by_path(&path) {
-                            hydrate_origins(library, std::slice::from_mut(&mut record));
+                            hydrate_origins_with_volumes(library, &by_id, std::slice::from_mut(&mut record));
                             thumbs::attach_sidecars(&mut record);
                             notify(&record);
                         }
@@ -488,6 +502,15 @@ fn remember_root(library: &Library, root: &Path) {
 pub fn hydrate_origins(library: &Library, records: &mut [MediaRecord]) {
     let volumes = library.list_volumes().unwrap_or_default();
     let by_id: HashMap<i64, VolumeRecord> = volumes.into_iter().map(|volume| (volume.id, volume)).collect();
+    hydrate_origins_with_volumes(library, &by_id, records);
+}
+
+fn hydrate_origins_with_volumes(
+    library: &Library,
+    by_id: &HashMap<i64, VolumeRecord>,
+    records: &mut [MediaRecord],
+) {
+    let mut remount_updates: Vec<(i64, String)> = Vec::new();
     for record in records {
         let Some(volume_id) = record.volume_id else {
             record.original_online = Path::new(crate::models::catalog_path(&record.file_path)).is_file();
@@ -509,20 +532,33 @@ pub fn hydrate_origins(library: &Library, records: &mut [MediaRecord]) {
         let remounted = volumes::join_mount(&volume.last_mount, &relative);
         let suffix = crate::models::virtual_suffix(&record.file_path);
         let disk_path = crate::models::catalog_path(&record.file_path);
-        let remounted_is_file = remounted.is_file();
-        if remounted_is_file && remounted.to_string_lossy() != disk_path {
+        let remounted_same = remounted.to_string_lossy() == disk_path;
+        let live_ok = if remounted_same {
+            remounted.is_file()
+        } else if remounted.is_file() {
             let next = format!("{}{suffix}", remounted.display());
-            let _ = library.set_file_path(record.id, &next);
+            remount_updates.push((record.id, next.clone()));
             record.file_path = next;
-        }
-        let live = Path::new(crate::models::catalog_path(&record.file_path));
-        let on_volume = live.starts_with(&volume.last_mount);
-        record.original_online = remounted_is_file || (on_volume && live.is_file());
+            true
+        } else {
+            let live = Path::new(disk_path);
+            live.starts_with(&volume.last_mount) && live.is_file()
+        };
+        record.original_online = live_ok;
         record.plug_hint = Some(volumes::plug_hint(
             &volume.label,
             &volume.last_mount,
             record.original_online,
         ));
+    }
+    if !remount_updates.is_empty() {
+        let _ = library.with_transaction(|conn| {
+            let mut stmt = conn.prepare("UPDATE media_files SET file_path = ?1 WHERE id = ?2")?;
+            for (id, path) in &remount_updates {
+                let _ = stmt.execute(rusqlite::params![path, id]);
+            }
+            Ok(())
+        });
     }
 }
 
@@ -695,7 +731,18 @@ fn copy_named(
             .extension()
             .and_then(|part| part.to_str())
             .unwrap_or("");
-        target = dest.join(format!("{stem}-{count}.{ext}"));
+        let mut suffix = 1u64;
+        loop {
+            target = if ext.is_empty() {
+                dest.join(format!("{stem}-{suffix}"))
+            } else {
+                dest.join(format!("{stem}-{suffix}.{ext}"))
+            };
+            if !target.exists() {
+                break;
+            }
+            suffix += 1;
+        }
     }
     std::fs::copy(source, target)?;
     *count += 1;

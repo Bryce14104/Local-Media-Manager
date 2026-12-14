@@ -46,6 +46,11 @@ pub struct ScanBatch {
 
 /// Walk `root` and return media files. Non-media files are ignored.
 pub fn scan_directory(root: &Path) -> Result<ScanBatch, ScanError> {
+    scan_directory_excluding(root, None)
+}
+
+/// Walk `root` and return media files, pruning `exclude` if it lies beneath `root`.
+pub fn scan_directory_excluding(root: &Path, exclude: Option<&Path>) -> Result<ScanBatch, ScanError> {
     if !root.exists() {
         return Err(ScanError::Missing(root.display().to_string()));
     }
@@ -53,13 +58,30 @@ pub fn scan_directory(root: &Path) -> Result<ScanBatch, ScanError> {
         return Err(ScanError::NotDirectory(root.display().to_string()));
     }
 
+    let excluded = exclude.map(|path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()));
     let mut files = Vec::new();
     let mut errors = Vec::new();
 
     let walker = WalkDir::new(root)
         .follow_links(false)
         .into_iter()
-        .filter_entry(|entry| entry.depth() == 0 || !is_hidden(entry.file_name()));
+        .filter_entry(|entry| {
+            if entry.depth() > 0 && is_hidden(entry.file_name()) {
+                return false;
+            }
+            if let Some(skip) = excluded.as_deref() {
+                if entry.path() == skip || entry.path().starts_with(skip) {
+                    return false;
+                }
+                if entry.file_type().is_dir()
+                    && let Ok(canon) = std::fs::canonicalize(entry.path())
+                    && (canon == skip || canon.starts_with(skip))
+                {
+                    return false;
+                }
+            }
+            true
+        });
 
     for entry in walker {
         let entry = match entry {

@@ -90,7 +90,6 @@ impl ExifSnapshot {
             && self.exposure_time.is_none()
             && self.f_number.is_none()
             && self.focal_length.is_none()
-            && self.captured_at.is_none()
             && self.latitude.is_none()
             && self.longitude.is_none()
     }

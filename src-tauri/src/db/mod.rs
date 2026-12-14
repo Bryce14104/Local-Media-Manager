@@ -10,7 +10,9 @@ use crate::models::{
     MediaRecord, VideoProbe, VolumeRecord, WatchedRoot,
 };
 use rusqlite::{Connection, OptionalExtension, params};
+use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
@@ -52,15 +54,37 @@ pub enum DbError {
     InvalidFlag,
     #[error("color must be red, yellow, green, blue, purple, or empty")]
     InvalidColor,
+    #[error("rotation must be a multiple of 90 degrees")]
+    InvalidRotation,
+    #[error("album name cannot be empty")]
+    InvalidAlbumName,
     #[error("no indexed file at {0}")]
     NotFound(String),
     #[error("the library lock was poisoned")]
     Poisoned,
 }
 
+struct LibraryState {
+    conn: Connection,
+    path: PathBuf,
+}
+
+impl Deref for LibraryState {
+    type Target = Connection;
+    fn deref(&self) -> &Self::Target {
+        &self.conn
+    }
+}
+
+impl DerefMut for LibraryState {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.conn
+    }
+}
+
 pub struct LibraryInner {
-    conn: Mutex<Connection>,
-    path: Mutex<PathBuf>,
+    state: Mutex<LibraryState>,
+    concepts_dirty: AtomicBool,
 }
 
 /// A configured backup source.
@@ -115,17 +139,21 @@ impl Library {
 
         Ok(Self {
             inner: Arc::new(LibraryInner {
-                conn: Mutex::new(conn),
-                path: Mutex::new(path.to_path_buf()),
+                state: Mutex::new(LibraryState {
+                    conn,
+                    path: path.to_path_buf(),
+                }),
+                concepts_dirty: AtomicBool::new(true),
             }),
         })
     }
 
     pub fn database_path(&self) -> PathBuf {
         self.inner
-            .path
+            .state
             .lock()
             .unwrap_or_else(|err| err.into_inner())
+            .path
             .clone()
     }
 
@@ -135,11 +163,7 @@ impl Library {
         let mut dest = self.lock()?;
         let mut src = next.lock()?;
         std::mem::swap(&mut *dest, &mut *src);
-        drop(dest);
-        drop(src);
-        let mut dest_path = self.inner.path.lock().map_err(|_| DbError::Poisoned)?;
-        let mut src_path = next.inner.path.lock().map_err(|_| DbError::Poisoned)?;
-        std::mem::swap(&mut *dest_path, &mut *src_path);
+        self.inner.concepts_dirty.store(true, Ordering::Release);
         Ok(())
     }
 
@@ -320,16 +344,25 @@ impl Library {
         if ids.is_empty() {
             return Ok(0);
         }
-        let conn = self.lock()?;
-        // Chunk so a huge selection cannot exceed SQLite's variable limit.
-        const CHUNK: usize = 500;
-        let mut removed = 0usize;
-        for chunk in ids.chunks(CHUNK) {
-            let placeholders = chunk.iter().map(|_| "?").collect::<Vec<_>>().join(",");
-            let sql = format!("DELETE FROM media_files WHERE id NOT IN ({placeholders})");
-            let mut stmt = conn.prepare(&sql)?;
-            removed += stmt.execute(rusqlite::params_from_iter(chunk.iter()))?;
+        let mut state = self.lock()?;
+        let tx = state.conn.transaction()?;
+        tx.execute_batch(
+            "CREATE TEMP TABLE IF NOT EXISTS _keep_media_ids (id INTEGER PRIMARY KEY);
+             DELETE FROM _keep_media_ids;",
+        )?;
+        {
+            let mut insert = tx.prepare("INSERT OR IGNORE INTO _keep_media_ids (id) VALUES (?1)")?;
+            for id in ids {
+                insert.execute(params![id])?;
+            }
         }
+        let removed = tx.execute(
+            "DELETE FROM media_files WHERE id NOT IN (SELECT id FROM _keep_media_ids)",
+            [],
+        )?;
+        tx.execute_batch("DROP TABLE IF EXISTS _keep_media_ids;")?;
+        tx.commit()?;
+        self.inner.concepts_dirty.store(true, Ordering::Release);
         Ok(removed)
     }
 
@@ -383,6 +416,11 @@ impl Library {
         Ok(())
     }
 
+    pub fn clear_all_thumbnails(&self) -> Result<usize, DbError> {
+        let conn = self.lock()?;
+        Ok(conn.execute("UPDATE media_files SET thumbnail_path = NULL", [])?)
+    }
+
     pub fn summary(&self) -> Result<crate::models::LibrarySummary, DbError> {
         let conn = self.lock()?;
         let media_count: i64 =
@@ -398,7 +436,7 @@ impl Library {
             .collect::<Result<Vec<_>, _>>()?;
 
         Ok(crate::models::LibrarySummary {
-            database_path: self.database_path().display().to_string(),
+            database_path: conn.path.display().to_string(),
             media_count,
             schema_version,
             columns,
@@ -407,29 +445,112 @@ impl Library {
 
     pub fn list_media(&self) -> Result<Vec<MediaRecord>, DbError> {
         let conn = self.lock()?;
+        let db_dir = conn.path.parent().unwrap_or_else(|| Path::new(".")).to_path_buf();
         let mut stmt = conn.prepare(&format!(
             "{MEDIA_SELECT}
              ORDER BY captured_at IS NULL, captured_at DESC, file_path COLLATE NOCASE ASC"
         ))?;
-        let rows = stmt.query_map([], map_media)?;
+        let rows = stmt.query_map([], |row| map_media_with_dir(row, &db_dir))?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
     pub fn find_by_path(&self, path: &str) -> Result<Option<MediaRecord>, DbError> {
         let conn = self.lock()?;
+        let db_dir = conn.path.parent().unwrap_or_else(|| Path::new(".")).to_path_buf();
         let mut stmt = conn.prepare(&format!("{MEDIA_SELECT} WHERE file_path = ?1"))?;
-        let record = stmt.query_row(params![path], map_media).optional()?;
+        let record = stmt
+            .query_row(params![path], |row| map_media_with_dir(row, &db_dir))
+            .optional()?;
         Ok(record)
+    }
+
+    /// Find all catalog rows (the original and any virtual copies) backed by `origin`.
+    pub fn find_origin_family(&self, origin: &str) -> Result<Vec<MediaRecord>, DbError> {
+        let conn = self.lock()?;
+        let db_dir = conn.path.parent().unwrap_or_else(|| Path::new(".")).to_path_buf();
+        let like = format!("{}::v%", escape_like(origin));
+        let mut stmt = conn.prepare(&format!(
+            "{MEDIA_SELECT} WHERE file_path = ?1 OR file_path LIKE ?2 ESCAPE '\\'"
+        ))?;
+        let rows = stmt.query_map(params![origin, like], |row| map_media_with_dir(row, &db_dir))?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// Whether `candidate` is an authorized media or preview file belonging to this library.
+    pub fn is_allowed_media_path(&self, candidate: &Path) -> bool {
+        let Ok(canon) = std::fs::canonicalize(candidate) else {
+            return false;
+        };
+        let Ok(state) = self.lock() else {
+            return false;
+        };
+        if let Some(db_dir) = state.path.parent() {
+            for sub in ["thumbnails", "previews"] {
+                if let Ok(allowed_dir) = std::fs::canonicalize(db_dir.join(sub))
+                    && canon.starts_with(&allowed_dir)
+                {
+                    return true;
+                }
+            }
+        }
+        let raw_candidate = candidate.to_string_lossy();
+        let canon_str = canon.to_string_lossy();
+        for probe in [raw_candidate.as_ref(), canon_str.as_ref()] {
+            let like = format!("{}::v%", escape_like(probe));
+            let found: i64 = state
+                .conn
+                .query_row(
+                    "SELECT COUNT(*) FROM media_files
+                     WHERE file_path = ?1 OR file_path LIKE ?2 ESCAPE '\\' OR thumbnail_path = ?1",
+                    params![probe, like],
+                    |row| row.get(0),
+                )
+                .unwrap_or(0);
+            if found > 0 {
+                return true;
+            }
+        }
+        // Check if candidate is a sidecar (e.g., .720.jpg / .1080.jpg / .play.mp4 / .work.jpg)
+        // in a directory containing an indexed thumbnail_path.
+        if let Some(parent) = candidate.parent() {
+            let dir_like = format!("{}%", escape_like(&parent.to_string_lossy()));
+            let in_thumb_dir: i64 = state
+                .conn
+                .query_row(
+                    "SELECT COUNT(*) FROM media_files WHERE thumbnail_path LIKE ?1 ESCAPE '\\' LIMIT 1",
+                    params![dir_like],
+                    |row| row.get(0),
+                )
+                .unwrap_or(0);
+            if in_thumb_dir > 0 {
+                return true;
+            }
+        }
+        false
     }
 
     /// Find a catalog row by content hash. The size must match too, so a
     /// partial-hash collision can never relink the wrong file.
     pub fn find_by_hash(&self, hash: &str, size: i64) -> Result<Option<MediaRecord>, DbError> {
         let conn = self.lock()?;
+        let db_dir = conn.path.parent().unwrap_or_else(|| Path::new(".")).to_path_buf();
         let mut stmt = conn.prepare(&format!(
             "{MEDIA_SELECT} WHERE content_hash = ?1 AND file_size = ?2 AND file_path NOT LIKE '%::v%' LIMIT 1"
         ))?;
-        Ok(stmt.query_row(params![hash, size], map_media).optional()?)
+        Ok(stmt
+            .query_row(params![hash, size], |row| map_media_with_dir(row, &db_dir))
+            .optional()?)
+    }
+
+    /// Find all non-virtual catalog rows matching content hash and size.
+    pub fn find_all_by_hash(&self, hash: &str, size: i64) -> Result<Vec<MediaRecord>, DbError> {
+        let conn = self.lock()?;
+        let db_dir = conn.path.parent().unwrap_or_else(|| Path::new(".")).to_path_buf();
+        let mut stmt = conn.prepare(&format!(
+            "{MEDIA_SELECT} WHERE content_hash = ?1 AND file_size = ?2 AND file_path NOT LIKE '%::v%'"
+        ))?;
+        let rows = stmt.query_map(params![hash, size], |row| map_media_with_dir(row, &db_dir))?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
     pub fn find_by_volume_relative(
@@ -438,36 +559,58 @@ impl Library {
         relative: &str,
     ) -> Result<Option<MediaRecord>, DbError> {
         let conn = self.lock()?;
+        let db_dir = conn.path.parent().unwrap_or_else(|| Path::new(".")).to_path_buf();
         let mut stmt = conn.prepare(&format!(
             "{MEDIA_SELECT}
              WHERE volume_id = (SELECT id FROM volumes WHERE fingerprint = ?1)
                AND relative_path = ?2
+               AND file_path NOT LIKE '%::v%'
              LIMIT 1"
         ))?;
-        Ok(stmt.query_row(params![fingerprint, relative], map_media).optional()?)
+        Ok(stmt
+            .query_row(params![fingerprint, relative], |row| map_media_with_dir(row, &db_dir))
+            .optional()?)
     }
 
     pub fn clone_virtual(&self, path: &str) -> Result<MediaRecord, DbError> {
+        static VIRTUAL_SEQ: AtomicU64 = AtomicU64::new(0);
         let source = self
             .find_by_path(path)?
             .ok_or_else(|| DbError::NotFound(path.to_string()))?;
         let stamp = unix_now();
+        let seq = VIRTUAL_SEQ.fetch_add(1, Ordering::Relaxed);
         let base = crate::models::catalog_path(path);
-        let virtual_path = format!("{base}::v{stamp}-{}", source.id);
-        let conn = self.lock()?;
-        conn.execute(
+        let virtual_path = format!("{base}::v{stamp}-{seq}-{}", source.id);
+        let mut state = self.lock()?;
+        let tx = state.conn.transaction()?;
+        tx.execute(
             "INSERT INTO media_files (
                 file_path, content_hash, file_size, created_at, modified_at, indexed_at,
                 rating, media_kind, exif_json, captured_at, thumbnail_path, flag, vision_at,
-                color_label, rotation, notes, keywords, develop_json, volume_id, relative_path
+                color_label, rotation, notes, keywords, develop_json, volume_id, relative_path,
+                cull_hint, mark_in_ms, mark_out_ms, video_json
              )
              SELECT ?1, content_hash, file_size, created_at, modified_at, ?2,
                 rating, media_kind, exif_json, captured_at, thumbnail_path, flag, vision_at,
-                color_label, rotation, notes, keywords, develop_json, volume_id, relative_path
+                color_label, rotation, notes, keywords, develop_json, volume_id, relative_path,
+                cull_hint, mark_in_ms, mark_out_ms, video_json
              FROM media_files WHERE id = ?3",
             params![virtual_path, stamp, source.id],
         )?;
-        drop(conn);
+        let clone_id = tx.last_insert_rowid();
+        tx.execute(
+            "INSERT OR IGNORE INTO media_embeddings (media_id, embedding)
+             SELECT ?1, embedding FROM media_embeddings WHERE media_id = ?2",
+            params![clone_id, source.id],
+        )?;
+        tx.execute(
+            "INSERT OR IGNORE INTO media_labels (media_id, kind, label, score)
+             SELECT ?1, kind, label, score FROM media_labels WHERE media_id = ?2",
+            params![clone_id, source.id],
+        )?;
+        tx.commit()?;
+        drop(state);
+        self.inner.concepts_dirty.store(true, Ordering::Release);
         self.find_by_path(&virtual_path)?
             .ok_or_else(|| DbError::NotFound(virtual_path))
     }
@@ -476,16 +619,22 @@ impl Library {
     where
         F: FnOnce(&Connection) -> Result<T, DbError>,
     {
-        let mut conn = self.lock()?;
-        let tx = conn.transaction()?;
+        let mut state = self.lock()?;
+        let tx = state.conn.transaction()?;
         let value = op(&tx)?;
         tx.commit()?;
         Ok(value)
     }
 
+    pub fn mark_concepts_dirty(&self) {
+        self.inner.concepts_dirty.store(true, Ordering::Release);
+    }
+
     pub fn upsert_media(&self, media: NewMedia<'_>) -> Result<(), DbError> {
         let conn = self.lock()?;
-        upsert_media_sql(&conn, media)
+        upsert_media_sql(&conn, media)?;
+        self.inner.concepts_dirty.store(true, Ordering::Release);
+        Ok(())
     }
 
     pub(crate) fn upsert_media_on(conn: &Connection, media: NewMedia<'_>) -> Result<(), DbError> {
@@ -557,10 +706,13 @@ impl Library {
 
     pub fn find_by_volume_path(&self, volume_id: i64, relative: &str) -> Result<Option<MediaRecord>, DbError> {
         let conn = self.lock()?;
+        let db_dir = conn.path.parent().unwrap_or_else(|| Path::new(".")).to_path_buf();
         let mut stmt = conn.prepare(&format!(
-            "{MEDIA_SELECT} WHERE volume_id = ?1 AND relative_path = ?2"
+            "{MEDIA_SELECT} WHERE volume_id = ?1 AND relative_path = ?2 AND file_path NOT LIKE '%::v%' LIMIT 1"
         ))?;
-        Ok(stmt.query_row(params![volume_id, relative], map_media).optional()?)
+        Ok(stmt
+            .query_row(params![volume_id, relative], |row| map_media_with_dir(row, &db_dir))
+            .optional()?)
     }
 
     pub fn set_file_path(&self, id: i64, path: &str) -> Result<(), DbError> {
@@ -634,16 +786,38 @@ impl Library {
 
     /// Drop a remembered disk from the catalog. Source files stay on disk.
     pub fn remove_volume(&self, volume_id: i64) -> Result<usize, DbError> {
-        let paths = {
-            let conn = self.lock()?;
-            let mut stmt = conn.prepare("SELECT file_path FROM media_files WHERE volume_id = ?1")?;
-            let rows = stmt.query_map(params![volume_id], |row| row.get::<_, String>(0))?;
-            rows.collect::<Result<Vec<_>, _>>()?
+        let mut state = self.lock()?;
+        let db_dir = state.path.parent().unwrap_or_else(|| Path::new(".")).to_path_buf();
+        let tx = state.conn.transaction()?;
+        let rows: Vec<(String, Option<String>)> = {
+            let mut stmt = tx.prepare("SELECT file_path, thumbnail_path FROM media_files WHERE volume_id = ?1")?;
+            let mapped = stmt.query_map(params![volume_id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+            })?;
+            mapped.collect::<Result<Vec<_>, _>>()?
         };
-        let removed = self.remove_paths(&paths)?;
-        let conn = self.lock()?;
-        conn.execute("DELETE FROM watched_roots WHERE volume_id = ?1", params![volume_id])?;
-        conn.execute("DELETE FROM volumes WHERE id = ?1", params![volume_id])?;
+        let removed = tx.execute("DELETE FROM media_files WHERE volume_id = ?1", params![volume_id])?;
+        tx.execute("DELETE FROM watched_roots WHERE volume_id = ?1", params![volume_id])?;
+        tx.execute("DELETE FROM volumes WHERE id = ?1", params![volume_id])?;
+        let mut to_delete = Vec::new();
+        for (_, thumb) in rows {
+            if let Some(raw) = thumb {
+                let remaining: i64 = tx.query_row(
+                    "SELECT COUNT(*) FROM media_files WHERE thumbnail_path = ?1",
+                    params![&raw],
+                    |row| row.get(0),
+                )?;
+                if remaining == 0 {
+                    to_delete.push(resolve_thumb_path(&db_dir, raw));
+                }
+            }
+        }
+        tx.commit()?;
+        drop(state);
+        for thumb in to_delete {
+            delete_owned_thumbnail(Some(&thumb));
+        }
+        self.inner.concepts_dirty.store(true, Ordering::Release);
         Ok(removed)
     }
 
@@ -657,6 +831,7 @@ impl Library {
 
         let rating_value = rating.map(i64::from);
         let conn = self.lock()?;
+        let db_dir = conn.path.parent().unwrap_or_else(|| Path::new(".")).to_path_buf();
         let changed = conn.execute(
             "UPDATE media_files SET rating = ?1 WHERE file_path = ?2",
             params![rating_value, path],
@@ -668,7 +843,7 @@ impl Library {
         let record = conn.query_row(
             &format!("{MEDIA_SELECT} WHERE file_path = ?1"),
             params![path],
-            map_media,
+            |row| map_media_with_dir(row, &db_dir),
         )?;
         Ok(record)
     }
@@ -704,14 +879,16 @@ impl Library {
         {
             return Err(DbError::InvalidFlag);
         }
-        let conn = self.lock()?;
+        let mut state = self.lock()?;
+        let tx = state.conn.transaction()?;
         let mut changed = 0;
-        for path in paths {
-            changed += conn.execute(
-                "UPDATE media_files SET flag = ?1 WHERE file_path = ?2",
-                params![flag, path],
-            )?;
+        {
+            let mut stmt = tx.prepare("UPDATE media_files SET flag = ?1 WHERE file_path = ?2")?;
+            for path in paths {
+                changed += stmt.execute(params![flag, path])?;
+            }
         }
+        tx.commit()?;
         Ok(changed)
     }
 
@@ -721,23 +898,26 @@ impl Library {
         {
             return Err(DbError::InvalidColor);
         }
-        let conn = self.lock()?;
+        let mut state = self.lock()?;
+        let tx = state.conn.transaction()?;
         let mut changed = 0;
-        for path in paths {
-            changed += conn.execute(
-                "UPDATE media_files SET color_label = ?1 WHERE file_path = ?2",
-                params![color, path],
-            )?;
+        {
+            let mut stmt = tx.prepare("UPDATE media_files SET color_label = ?1 WHERE file_path = ?2")?;
+            for path in paths {
+                changed += stmt.execute(params![color, path])?;
+            }
         }
+        tx.commit()?;
         Ok(changed)
     }
 
     pub fn set_rotation(&self, path: &str, rotation: i64) -> Result<MediaRecord, DbError> {
         let degrees = ((rotation % 360) + 360) % 360;
         if degrees % 90 != 0 {
-            return Err(DbError::InvalidFlag);
+            return Err(DbError::InvalidRotation);
         }
         let conn = self.lock()?;
+        let db_dir = conn.path.parent().unwrap_or_else(|| Path::new(".")).to_path_buf();
         let changed = conn.execute(
             "UPDATE media_files SET rotation = ?1 WHERE file_path = ?2",
             params![degrees, path],
@@ -745,8 +925,12 @@ impl Library {
         if changed == 0 {
             return Err(DbError::NotFound(path.to_string()));
         }
-        conn.query_row(&format!("{MEDIA_SELECT} WHERE file_path = ?1"), params![path], map_media)
-            .map_err(DbError::from)
+        conn.query_row(
+            &format!("{MEDIA_SELECT} WHERE file_path = ?1"),
+            params![path],
+            |row| map_media_with_dir(row, &db_dir),
+        )
+        .map_err(DbError::from)
     }
 
     pub fn set_notes(&self, path: &str, notes: Option<&str>) -> Result<(), DbError> {
@@ -808,7 +992,7 @@ impl Library {
     pub fn create_album(&self, name: &str) -> Result<AlbumRecord, DbError> {
         let trimmed = name.trim();
         if trimmed.is_empty() {
-            return Err(DbError::NotFound("album name".into()));
+            return Err(DbError::InvalidAlbumName);
         }
         let conn = self.lock()?;
         conn.execute(
@@ -824,14 +1008,18 @@ impl Library {
     }
 
     pub fn add_to_album(&self, album_id: i64, media_ids: &[i64]) -> Result<usize, DbError> {
-        let conn = self.lock()?;
+        let mut state = self.lock()?;
+        let tx = state.conn.transaction()?;
         let mut changed = 0;
-        for media_id in media_ids {
-            changed += conn.execute(
+        {
+            let mut stmt = tx.prepare(
                 "INSERT OR IGNORE INTO album_members (album_id, media_id) VALUES (?1, ?2)",
-                params![album_id, media_id],
             )?;
+            for media_id in media_ids {
+                changed += stmt.execute(params![album_id, media_id])?;
+            }
         }
+        tx.commit()?;
         Ok(changed)
     }
 
@@ -853,13 +1041,7 @@ impl Library {
             if !source.is_file() {
                 continue;
             }
-            let name = source.file_name().unwrap_or_default();
-            let mut target = dest.join(name);
-            if target.exists() {
-                let stem = source.file_stem().and_then(|s| s.to_str()).unwrap_or("frame");
-                let ext = source.extension().and_then(|s| s.to_str()).unwrap_or("");
-                target = dest.join(format!("{stem}-{copied}.{ext}"));
-            }
+            let target = unique_dest_path(dest, source);
             std::fs::copy(source, target)?;
             copied += 1;
         }
@@ -868,20 +1050,49 @@ impl Library {
 
     /// Drop catalog rows and Shelf-written previews. Source files stay on disk.
     pub fn remove_paths(&self, paths: &[String]) -> Result<usize, DbError> {
+        if paths.is_empty() {
+            return Ok(0);
+        }
+        let mut state = self.lock()?;
+        let db_dir = state.path.parent().unwrap_or_else(|| Path::new(".")).to_path_buf();
+        let tx = state.conn.transaction()?;
         let mut removed = 0;
+        let mut candidate_thumbs: Vec<String> = Vec::new();
         for path in paths {
-            let thumb = self
-                .find_by_path(path)?
-                .and_then(|record| record.thumbnail_path);
-            let shared = match thumb.as_deref() {
-                Some(thumb) => self.thumbnail_refcount(thumb)? > 1,
-                None => false,
-            };
-            if !shared {
-                delete_owned_thumbnail(thumb.as_deref());
+            let thumb: Option<String> = tx
+                .query_row(
+                    "SELECT thumbnail_path FROM media_files WHERE file_path = ?1",
+                    params![path],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .flatten();
+            let deleted = tx.execute("DELETE FROM media_files WHERE file_path = ?1", params![path])?;
+            removed += deleted;
+            if deleted > 0
+                && let Some(raw) = thumb
+            {
+                candidate_thumbs.push(raw);
             }
-            let conn = self.lock()?;
-            removed += conn.execute("DELETE FROM media_files WHERE file_path = ?1", params![path])?;
+        }
+        let mut to_delete = Vec::new();
+        for raw in candidate_thumbs {
+            let remaining: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM media_files WHERE thumbnail_path = ?1",
+                params![&raw],
+                |row| row.get(0),
+            )?;
+            if remaining == 0 {
+                to_delete.push(resolve_thumb_path(&db_dir, raw));
+            }
+        }
+        tx.commit()?;
+        drop(state);
+        for thumb in to_delete {
+            delete_owned_thumbnail(Some(&thumb));
+        }
+        if removed > 0 {
+            self.inner.concepts_dirty.store(true, Ordering::Release);
         }
         Ok(removed)
     }
@@ -942,11 +1153,15 @@ impl Library {
             let conn = self.lock()?;
             removed += conn.execute("DELETE FROM media_files WHERE file_path = ?1", params![path])?;
         }
+        if removed > 0 {
+            self.inner.concepts_dirty.store(true, Ordering::Release);
+        }
         Ok((removed, failed))
     }
 
     pub fn pending_vision(&self) -> Result<Vec<VisionTarget>, DbError> {
         let conn = self.lock()?;
+        let db_dir = conn.path.parent().unwrap_or_else(|| Path::new(".")).to_path_buf();
         let expected = i64::try_from(crate::models::VISUAL_EMBEDDING_FLOATS * 4).unwrap_or(0);
         let mut stmt = conn.prepare(
             "SELECT media_files.id, media_files.file_path, media_files.thumbnail_path,
@@ -958,10 +1173,11 @@ impl Library {
              ORDER BY media_files.id",
         )?;
         let rows = stmt.query_map(params![expected], |row| {
+            let thumb: Option<String> = row.get(2)?;
             Ok(VisionTarget {
                 id: row.get(0)?,
                 file_path: row.get(1)?,
-                thumbnail_path: row.get(2)?,
+                thumbnail_path: thumb.map(|raw| resolve_thumb_path(&db_dir, raw)),
                 media_kind: row.get(3)?,
                 exif_json: row.get(4)?,
             })
@@ -970,11 +1186,50 @@ impl Library {
     }
 
     pub fn clear_file_vision(&self, media_id: i64) -> Result<(), DbError> {
-        let conn = self.lock()?;
-        conn.execute("DELETE FROM media_labels WHERE media_id = ?1", params![media_id])?;
-        conn.execute("DELETE FROM media_embeddings WHERE media_id = ?1", params![media_id])?;
-        conn.execute("DELETE FROM media_captions WHERE media_id = ?1", params![media_id])?;
-        conn.execute("DELETE FROM cluster_members WHERE media_id = ?1", params![media_id])?;
+        let mut state = self.lock()?;
+        let tx = state.conn.transaction()?;
+        tx.execute("DELETE FROM media_labels WHERE media_id = ?1", params![media_id])?;
+        tx.execute("DELETE FROM media_embeddings WHERE media_id = ?1", params![media_id])?;
+        tx.execute("DELETE FROM media_captions WHERE media_id = ?1", params![media_id])?;
+        tx.execute("DELETE FROM cluster_members WHERE media_id = ?1", params![media_id])?;
+        tx.commit()?;
+        self.inner.concepts_dirty.store(true, Ordering::Release);
+        Ok(())
+    }
+
+    pub fn store_vision_frame(
+        &self,
+        media_id: i64,
+        labels: &[(String, String, f32)],
+        embedding: &[f32],
+    ) -> Result<(), DbError> {
+        let blob = embedding_to_blob(embedding);
+        let mut state = self.lock()?;
+        let tx = state.conn.transaction()?;
+        tx.execute("DELETE FROM media_labels WHERE media_id = ?1", params![media_id])?;
+        tx.execute("DELETE FROM media_embeddings WHERE media_id = ?1", params![media_id])?;
+        tx.execute("DELETE FROM media_captions WHERE media_id = ?1", params![media_id])?;
+        tx.execute("DELETE FROM cluster_members WHERE media_id = ?1", params![media_id])?;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT INTO media_labels (media_id, kind, label, score) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(media_id, kind, label) DO UPDATE SET score = excluded.score",
+            )?;
+            for (kind, label, score) in labels {
+                stmt.execute(params![media_id, kind, label, score])?;
+            }
+        }
+        tx.execute(
+            "INSERT INTO media_embeddings (media_id, embedding) VALUES (?1, ?2)
+             ON CONFLICT(media_id) DO UPDATE SET embedding = excluded.embedding",
+            params![media_id, blob],
+        )?;
+        tx.execute(
+            "UPDATE media_files SET vision_at = ?1 WHERE id = ?2",
+            params![unix_now(), media_id],
+        )?;
+        tx.commit()?;
+        self.inner.concepts_dirty.store(true, Ordering::Release);
         Ok(())
     }
 
@@ -1007,14 +1262,19 @@ impl Library {
     }
 
     pub fn replace_labels(&self, media_id: i64, labels: &[(String, String, f32)]) -> Result<(), DbError> {
-        let conn = self.lock()?;
-        for (kind, label, score) in labels {
-            conn.execute(
+        let mut state = self.lock()?;
+        let tx = state.conn.transaction()?;
+        {
+            let mut stmt = tx.prepare(
                 "INSERT INTO media_labels (media_id, kind, label, score) VALUES (?1, ?2, ?3, ?4)
                  ON CONFLICT(media_id, kind, label) DO UPDATE SET score = excluded.score",
-                params![media_id, kind, label, score],
             )?;
+            for (kind, label, score) in labels {
+                stmt.execute(params![media_id, kind, label, score])?;
+            }
         }
+        tx.commit()?;
+        self.inner.concepts_dirty.store(true, Ordering::Release);
         Ok(())
     }
 
@@ -1047,15 +1307,35 @@ impl Library {
 
     /// Rewrite `clusters`, `cluster_members`, and `media_captions` from labels.
     pub fn rebuild_concepts(&self) -> Result<(), DbError> {
-        let mut conn = self.lock()?;
-        concepts::write(&mut conn)
+        let mut state = self.lock()?;
+        concepts::write(&mut state.conn)?;
+        self.inner.concepts_dirty.store(false, Ordering::Release);
+        Ok(())
     }
 
-    /// Refresh the concept tables, then read them for the AI Insights view.
+    /// Read the concept tables for the AI Insights view, rebuilding only when dirty.
     pub fn concept_index(&self) -> Result<ConceptIndex, DbError> {
-        let mut conn = self.lock()?;
-        concepts::write(&mut conn)?;
-        concepts::read(&conn)
+        let mut state = self.lock()?;
+        if self.inner.concepts_dirty.swap(false, Ordering::AcqRel) {
+            concepts::write(&mut state.conn)?;
+        }
+        concepts::read(&state.conn)
+    }
+
+    pub fn set_cull_hints_batch(&self, updates: &[(i64, Option<&str>)]) -> Result<(), DbError> {
+        if updates.is_empty() {
+            return Ok(());
+        }
+        let mut state = self.lock()?;
+        let tx = state.conn.transaction()?;
+        {
+            let mut stmt = tx.prepare("UPDATE media_files SET cull_hint = ?1 WHERE id = ?2")?;
+            for (id, hint) in updates {
+                stmt.execute(params![hint, id])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn origin_refcount(&self, disk: &str) -> Result<usize, DbError> {
@@ -1082,15 +1362,49 @@ impl Library {
 
     pub fn set_captured_at(&self, path: &str, captured_at: i64) -> Result<(), DbError> {
         let conn = self.lock()?;
-        conn.execute(
+        let changed = conn.execute(
             "UPDATE media_files SET captured_at = ?1 WHERE file_path = ?2 AND captured_at IS NULL",
             params![captured_at, path],
         )?;
+        if changed > 0 {
+            self.inner.concepts_dirty.store(true, Ordering::Release);
+        }
         Ok(())
     }
 
-    fn lock(&self) -> Result<MutexGuard<'_, Connection>, DbError> {
-        self.inner.conn.lock().map_err(|_| DbError::Poisoned)
+    fn lock(&self) -> Result<MutexGuard<'_, LibraryState>, DbError> {
+        self.inner.state.lock().map_err(|_| DbError::Poisoned)
+    }
+}
+
+pub(crate) fn unique_dest_path(dest: &Path, source: &Path) -> PathBuf {
+    let name = source.file_name().unwrap_or_default();
+    let mut target = dest.join(name);
+    if !target.exists() {
+        return target;
+    }
+    let stem = source.file_stem().and_then(|s| s.to_str()).unwrap_or("frame");
+    let ext = source.extension().and_then(|s| s.to_str()).unwrap_or("");
+    let mut counter = 1u64;
+    loop {
+        target = if ext.is_empty() {
+            dest.join(format!("{stem}-{counter}"))
+        } else {
+            dest.join(format!("{stem}-{counter}.{ext}"))
+        };
+        if !target.exists() {
+            return target;
+        }
+        counter += 1;
+    }
+}
+
+fn resolve_thumb_path(db_dir: &Path, raw: String) -> String {
+    let path = Path::new(&raw);
+    if path.is_relative() {
+        db_dir.join(path).to_string_lossy().into_owned()
+    } else {
+        raw
     }
 }
 
@@ -1112,6 +1426,12 @@ fn delete_owned_thumbnail(path: Option<&str>) {
             let _ = std::fs::remove_file(file.with_file_name(format!("{name}.play.mp4")));
         }
     }
+}
+
+fn map_media_with_dir(row: &rusqlite::Row<'_>, db_dir: &Path) -> rusqlite::Result<MediaRecord> {
+    let mut record = map_media(row)?;
+    record.thumbnail_path = record.thumbnail_path.map(|raw| resolve_thumb_path(db_dir, raw));
+    Ok(record)
 }
 
 fn map_media(row: &rusqlite::Row<'_>) -> rusqlite::Result<MediaRecord> {
@@ -1223,12 +1543,14 @@ fn migrate(conn: &Connection) -> Result<(), DbError> {
     )?;
     if has_v3 == 0 {
         conn.execute_batch(
-            "DELETE FROM media_embeddings;
+            "BEGIN IMMEDIATE;
+             DELETE FROM media_embeddings;
              DELETE FROM cluster_members;
              DELETE FROM clusters WHERE kind = 'person';
              UPDATE media_files SET vision_at = NULL;
              INSERT INTO schema_migrations (version, applied_at)
-             VALUES (3, CAST(strftime('%s', 'now') AS INTEGER));",
+             VALUES (3, CAST(strftime('%s', 'now') AS INTEGER));
+             COMMIT;",
         )?;
     }
     let columns = {
@@ -1375,11 +1697,13 @@ fn migrate(conn: &Connection) -> Result<(), DbError> {
     )?;
     if has_v8 == 0 {
         conn.execute_batch(
-            "DROP TABLE IF EXISTS faces;
+            "BEGIN IMMEDIATE;
+             DROP TABLE IF EXISTS faces;
              DROP TABLE IF EXISTS people;
              DELETE FROM clusters WHERE kind = 'person';
              INSERT INTO schema_migrations (version, applied_at)
-             VALUES (8, CAST(strftime('%s', 'now') AS INTEGER));",
+             VALUES (8, CAST(strftime('%s', 'now') AS INTEGER));
+             COMMIT;",
         )?;
     }
     Ok(())
@@ -1874,5 +2198,61 @@ mod tests {
         assert!(library.list_volumes().unwrap().is_empty());
         assert!(library.list_watches().unwrap().is_empty());
         assert!(file.is_file());
+    }
+
+    #[test]
+    fn keep_media_ids_preserves_more_than_500_items() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::open(dir.path().join("library.sqlite")).unwrap();
+        library
+            .with_transaction(|conn| {
+                for index in 0..650 {
+                    Library::upsert_media_on(
+                        conn,
+                        NewMedia {
+                            file_path: &format!("/photos/shot-{index:04}.jpg"),
+                            content_hash: &format!("h-{index}"),
+                            file_size: 4,
+                            created_at: None,
+                            modified_at: 1,
+                            media_kind: MediaKind::Image,
+                            exif_json: None,
+                            captured_at: None,
+                            volume_id: None,
+                            relative_path: None,
+                        },
+                    )?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        let all: Vec<i64> = library.list_media().unwrap().into_iter().map(|r| r.id).collect();
+        let keep: Vec<i64> = all.iter().copied().take(550).collect();
+        let removed = library.keep_media_ids(&keep).unwrap();
+        assert_eq!(removed, 100);
+        assert_eq!(library.list_media().unwrap().len(), 550);
+    }
+
+    #[test]
+    fn clone_virtual_succeeds_twice_in_same_second() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::open(dir.path().join("library.sqlite")).unwrap();
+        library
+            .upsert_media(NewMedia {
+                file_path: "/photos/orig.jpg",
+                content_hash: "aa",
+                file_size: 8,
+                created_at: None,
+                modified_at: 1,
+                media_kind: MediaKind::Image,
+                exif_json: None,
+                captured_at: None,
+                volume_id: None,
+                relative_path: None,
+            })
+            .unwrap();
+        let first = library.clone_virtual("/photos/orig.jpg").unwrap();
+        let second = library.clone_virtual("/photos/orig.jpg").unwrap();
+        assert_ne!(first.file_path, second.file_path);
     }
 }

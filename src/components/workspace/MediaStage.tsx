@@ -63,7 +63,10 @@ export function MediaStage({
   className,
 }: MediaStageProps) {
   const [focus, setFocus] = useState<{ id: string; nonce: number } | null>(null);
-  const shown = collapseBursts && viewMode !== "map" ? collapseBurstItems(items) : items;
+  const shown = useMemo(
+    () => (collapseBursts && viewMode !== "map" ? collapseBurstItems(items) : items),
+    [collapseBursts, items, viewMode],
+  );
 
   function selectOnMap(id: string) {
     onView(id);
@@ -189,7 +192,15 @@ function Grid({
   onToggle: (id: string) => void;
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
-  const [windowed, setWindowed] = useState({ width: 0, start: 0, end: items.length, padTop: 0, padBottom: 0, cols: 1 });
+  const [windowed, setWindowed] = useState({
+    width: 0,
+    start: 0,
+    end: Math.min(items.length, 60),
+    padTop: 0,
+    padBottom: 0,
+    cols: 1,
+  });
+  const metricsRef = useRef({ cols: 1, stride: 240, hostTop: 0 });
   const { minPx, gapPx, roomy, dense } = gridMetrics(zoom);
   const selected = useMemo(() => new Set(selectedIds), [selectedIds]);
 
@@ -203,8 +214,8 @@ function Grid({
       const cols = Math.max(1, Math.floor((width + gapPx) / (minPx + gapPx)));
       const cellW = (width - gapPx * (cols - 1)) / cols;
       const imageH = roomy ? cellW * 0.75 : cellW;
-      const metaH = roomy ? 64 : dense ? 26 : 40;
-      const rowH = imageH + metaH;
+      const metaH = roomy ? 28 : dense ? 0 : 24;
+      const rowH = imageH + metaH + 2;
       const stride = rowH + gapPx;
       const rows = Math.ceil(items.length / cols);
       const viewH = scroller instanceof HTMLElement ? scroller.clientHeight : window.innerHeight;
@@ -213,6 +224,7 @@ function Grid({
         scroller instanceof HTMLElement
           ? host.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scrollTop
           : 0;
+      metricsRef.current = { cols, stride, hostTop };
       const localStart = scrollTop - hostTop;
       const localEnd = localStart + viewH;
       const startRow = Math.max(0, Math.floor(localStart / stride) - 2);
@@ -250,6 +262,25 @@ function Grid({
     };
   }, [dense, gapPx, items.length, minPx, roomy, zoom]);
 
+  // Keep virtualized keyboard/lightbox focus reachable even when offscreen.
+  useEffect(() => {
+    if (!primaryId) return;
+    const host = hostRef.current;
+    if (!host) return;
+    const index = items.findIndex((item) => item.id === primaryId);
+    if (index < 0) return;
+    const scroller = host.closest("[data-media-scroll]");
+    if (!(scroller instanceof HTMLElement)) return;
+    const { cols, stride, hostTop } = metricsRef.current;
+    const rowTop = hostTop + Math.floor(index / Math.max(1, cols)) * stride;
+    const rowBottom = rowTop + stride;
+    if (rowTop < scroller.scrollTop) {
+      scroller.scrollTop = Math.max(0, rowTop - 8);
+    } else if (rowBottom > scroller.scrollTop + scroller.clientHeight) {
+      scroller.scrollTop = Math.max(0, rowBottom - scroller.clientHeight + 8);
+    }
+  }, [items, primaryId]);
+
   const slice = items.slice(windowed.start, windowed.end);
 
   return (
@@ -280,17 +311,37 @@ function Grid({
 }
 
 function Timeline(props: Parameters<typeof Grid>[0]) {
-  const first = props.items[0];
-  const last = props.items[props.items.length - 1];
-  const heading = first
-    ? `${formatShootDay(shootDay(first))}${last && shootDay(last) !== shootDay(first) ? ` – ${formatShootDay(shootDay(last))}` : ""}`
-    : formatMonth("1970-01");
+  const days = useMemo(() => {
+    const groups: { day: string; label: string; items: StudioItem[] }[] = [];
+    const byDay = new Map<string, { day: string; label: string; items: StudioItem[] }>();
+    for (const item of props.items) {
+      const day = shootDay(item) || "Unknown";
+      let entry = byDay.get(day);
+      if (!entry) {
+        entry = {
+          day,
+          label: day === "Unknown" ? formatMonth("1970-01") : formatShootDay(day),
+          items: [],
+        };
+        byDay.set(day, entry);
+        groups.push(entry);
+      }
+      entry.items.push(item);
+    }
+    return groups;
+  }, [props.items]);
+
   return (
-    <div>
-      <h2 className="sticky top-0 z-10 mb-3 bg-studio/90 py-2 text-xs uppercase tracking-[0.16em] text-mute backdrop-blur-sm">
-        {heading}
-      </h2>
-      <Grid {...props} />
+    <div className="space-y-6">
+      {days.map((group) => (
+        <section key={group.day}>
+          <h2 className="sticky top-0 z-10 mb-3 flex items-baseline justify-between bg-studio/90 py-2 text-xs uppercase tracking-[0.16em] text-mute backdrop-blur-sm">
+            <span>{group.label}</span>
+            <span className="font-mono text-[10px]">{group.items.length}</span>
+          </h2>
+          <Grid {...props} items={group.items} />
+        </section>
+      ))}
     </div>
   );
 }

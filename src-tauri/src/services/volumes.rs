@@ -21,11 +21,12 @@ pub fn clear_cache() {
 }
 
 pub fn detect(path: &Path) -> DetectedVolume {
-    let key = path
-        .parent()
-        .unwrap_or(path)
-        .to_string_lossy()
-        .into_owned();
+    let key_path = if path.is_dir() {
+        path
+    } else {
+        path.parent().unwrap_or(path)
+    };
+    let key = key_path.to_string_lossy().into_owned();
     if let Ok(guard) = CACHE.lock()
         && let Some(cache) = guard.as_ref()
         && let Some(hit) = cache.get(&key)
@@ -86,8 +87,7 @@ fn candidate_roots() -> Vec<PathBuf> {
     #[cfg(not(windows))]
     {
         roots.push(PathBuf::from("/"));
-        roots.push(PathBuf::from("/Volumes"));
-        for parent in ["/media", "/mnt", "/run/media"] {
+        for parent in ["/Volumes", "/media", "/mnt", "/run/media"] {
             let Ok(entries) = std::fs::read_dir(parent) else {
                 continue;
             };
@@ -95,7 +95,9 @@ fn candidate_roots() -> Vec<PathBuf> {
                 let path = entry.path();
                 if path.is_dir() {
                     roots.push(path.clone());
-                    if let Ok(nested) = std::fs::read_dir(&path) {
+                    if parent != "/Volumes"
+                        && let Ok(nested) = std::fs::read_dir(&path)
+                    {
                         for child in nested.flatten() {
                             if child.path().is_dir() {
                                 roots.push(child.path());
@@ -266,13 +268,17 @@ fn vol_command(mount: &str) -> (String, String) {
     let mut label = String::new();
     let mut serial = format!("letter-{letter}");
     for line in text.lines() {
-        if let Some(rest) = line.split(" is ").nth(1) {
-            label = rest.trim().to_string();
+        let lower = line.to_ascii_lowercase();
+        if lower.contains("serial") {
+            if let Some(rest) = line.split("is ").last() {
+                serial = rest.trim().to_string();
+            }
+            continue;
         }
-        if let Some(rest) = line.split("is ").last()
-            && line.to_ascii_lowercase().contains("serial")
+        if label.is_empty()
+            && let Some(rest) = line.split(" is ").nth(1)
         {
-            serial = rest.trim().to_string();
+            label = rest.trim().to_string();
         }
     }
     (label, serial)

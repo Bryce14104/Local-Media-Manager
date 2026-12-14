@@ -61,11 +61,6 @@ export async function fetchLibrary(): Promise<{
   return { summary, media };
 }
 
-export async function scanDirectory(root: string): Promise<ScanReport> {
-  assertBridge();
-  return invoke<ScanReport>("scan_directory", { root });
-}
-
 export async function indexPaths(paths: string[]): Promise<ScanReport> {
   assertBridge();
   return invoke<ScanReport>("index_paths", { paths });
@@ -145,15 +140,32 @@ export async function pickImportPaths(): Promise<string[] | null> {
 }
 
 const playBlobs = new Map<string, string>();
+const MAX_PLAY_BLOBS = 6;
+
+function needsBlobVideoWorkaround(): boolean {
+  if (typeof navigator === "undefined") return false;
+  return /linux/i.test(navigator.userAgent) && !/android/i.test(navigator.userAgent);
+}
 
 export async function playableUrl(filePath: string | null | undefined, href: string | null | undefined): Promise<string | null> {
-  if (filePath && desktopBridgeAvailable()) {
+  if (filePath && desktopBridgeAvailable() && (needsBlobVideoWorkaround() || !href)) {
     const cached = playBlobs.get(filePath);
-    if (cached) return cached;
+    if (cached) {
+      // Refresh LRU position.
+      playBlobs.delete(filePath);
+      playBlobs.set(filePath, cached);
+      return cached;
+    }
     const payload = await invoke<ArrayBuffer | number[]>("read_media", { path: filePath });
     const bytes = payload instanceof ArrayBuffer ? new Uint8Array(payload) : Uint8Array.from(payload);
     const url = URL.createObjectURL(new Blob([bytes], { type: "video/mp4" }));
     playBlobs.set(filePath, url);
+    while (playBlobs.size > MAX_PLAY_BLOBS) {
+      const oldest = playBlobs.entries().next().value;
+      if (!oldest) break;
+      playBlobs.delete(oldest[0]);
+      URL.revokeObjectURL(oldest[1]);
+    }
     return url;
   }
   return href ?? null;
@@ -223,6 +235,11 @@ export async function writeBytes(path: string, bytes: number[]): Promise<void> {
 export async function copyOriginals(paths: string[], destination: string): Promise<number> {
   assertBridge();
   return invoke<number>("copy_originals", { paths, destination });
+}
+
+export async function copyNewFromRoot(root: string, destination: string): Promise<number> {
+  assertBridge();
+  return invoke<number>("copy_new_from_root", { root, destination });
 }
 
 export async function downloadOriginals(

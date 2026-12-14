@@ -34,6 +34,7 @@ type LightboxProps = {
   onMarkOut?: (ms: number) => void;
   onDownload?: () => void;
   autoPlay?: boolean;
+  suspended?: boolean;
 };
 
 export function Lightbox({
@@ -64,6 +65,7 @@ export function Lightbox({
   onMarkOut,
   onDownload,
   autoPlay = false,
+  suspended = false,
 }: LightboxProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
@@ -88,6 +90,12 @@ export function Lightbox({
 
   useEffect(() => {
     closeRef.current?.focus();
+    return () => {
+      if (holdTimer.current != null) {
+        window.clearTimeout(holdTimer.current);
+        holdTimer.current = null;
+      }
+    };
   }, []);
 
   useEffect(() => {
@@ -170,6 +178,7 @@ export function Lightbox({
   }, [before, after, item]);
 
   useEffect(() => {
+    if (suspended) return;
     const onKey = (event: KeyboardEvent) => {
       const typing =
         event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement;
@@ -209,12 +218,12 @@ export function Lightbox({
           return 3;
         });
       }
-      if ((event.key === "i" || event.key === "I") && onMarkIn) {
+      if ((event.key === "i" || event.key === "I") && item.format === "video" && onMarkIn) {
         const video = rootRef.current?.querySelector("video");
         event.preventDefault();
         onMarkIn(Math.round((video?.currentTime ?? 0) * 1000));
       }
-      if ((event.key === "o" || event.key === "O") && onMarkOut) {
+      if ((event.key === "o" || event.key === "O") && item.format === "video" && onMarkOut) {
         const video = rootRef.current?.querySelector("video");
         event.preventDefault();
         onMarkOut(Math.round((video?.currentTime ?? 0) * 1000));
@@ -226,7 +235,7 @@ export function Lightbox({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onMarkIn, onMarkOut, onRate, onToggleCompare]);
+  }, [item.format, onMarkIn, onMarkOut, onToggleCompare, suspended]);
 
   useEffect(() => {
     const node = rootRef.current;
@@ -271,6 +280,11 @@ export function Lightbox({
 
   function onPointerDown(event: ReactPointerEvent<HTMLDivElement>) {
     if (event.button !== 0) return;
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId);
+    } catch {
+      // Ignore if pointer capture is unavailable for this pointer type.
+    }
     dragX.current = event.clientX;
     origin.current = { x: event.clientX, y: event.clientY, panX: pan.x, panY: pan.y };
     holding.current = false;
@@ -292,6 +306,9 @@ export function Lightbox({
   }
 
   function onPointerUp(event: ReactPointerEvent<HTMLDivElement>) {
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
     if (holdTimer.current) {
       window.clearTimeout(holdTimer.current);
       holdTimer.current = null;

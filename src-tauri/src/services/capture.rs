@@ -12,7 +12,13 @@ const EDGE: u64 = 4 * 1024 * 1024;
 
 /// Unix seconds for the capture instant, when metadata has one.
 pub fn capture_unix(path: &Path) -> Option<i64> {
-    if let Ok(Some(snapshot)) = read_exif(path)
+    let exif = read_exif(path).ok().flatten();
+    capture_unix_with_exif(path, exif.as_ref())
+}
+
+/// Same as `capture_unix`, reusing an already-parsed `ExifSnapshot` to avoid double reads.
+pub fn capture_unix_with_exif(path: &Path, snapshot: Option<&crate::models::ExifSnapshot>) -> Option<i64> {
+    if let Some(snapshot) = snapshot
         && let Some(raw) = snapshot.captured_at.as_deref()
         && let Some(unix) = parse_capture_unix(raw)
     {
@@ -84,9 +90,8 @@ fn read_edges(path: &Path) -> std::io::Result<Vec<u8>> {
         file.read_to_end(&mut bytes)?;
         return Ok(bytes);
     }
-    let mut head = vec![0_u8; EDGE as usize];
-    let read = file.read(&mut head)?;
-    head.truncate(read);
+    let mut head = Vec::with_capacity(EDGE as usize);
+    file.by_ref().take(EDGE).read_to_end(&mut head)?;
     use std::io::{Seek, SeekFrom};
     file.seek(SeekFrom::End(-(EDGE as i64)))?;
     let mut tail = Vec::new();
@@ -98,12 +103,19 @@ fn read_edges(path: &Path) -> std::io::Result<Vec<u8>> {
 fn timezone_offset(text: &str) -> Option<i64> {
     let bytes = text.as_bytes();
     let sign_at = bytes.iter().rposition(|byte| *byte == b'+' || *byte == b'-')?;
-    if sign_at < 19 || bytes.len() < sign_at + 6 {
+    if sign_at < 19 || bytes.len() < sign_at + 5 {
         return None;
     }
     let sign = if bytes[sign_at] == b'+' { 1 } else { -1 };
     let hour = number(&bytes[sign_at + 1..sign_at + 3])?;
-    let minute = number(&bytes[sign_at + 4..sign_at + 6])?;
+    let minute = if bytes.get(sign_at + 3) == Some(&b':') {
+        if bytes.len() < sign_at + 6 {
+            return None;
+        }
+        number(&bytes[sign_at + 4..sign_at + 6])?
+    } else {
+        number(&bytes[sign_at + 3..sign_at + 5])?
+    };
     Some(sign * (hour as i64 * 3600 + minute as i64 * 60))
 }
 

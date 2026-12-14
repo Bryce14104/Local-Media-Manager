@@ -24,11 +24,15 @@ export function InsightsView({ items, index, pending, onOpen, onShowFrames }: Pr
   const overview = useMemo(() => (pending ? null : libraryOverview(items)), [items, pending]);
   const totalBytes = useMemo(() => items.reduce((sum, item) => sum + item.fileSize, 0), [items]);
   const range = useMemo(() => {
-    const times = items
-      .map((item) => Date.parse(item.capturedAt))
-      .filter((time) => Number.isFinite(time));
-    if (times.length === 0) return null;
-    return { first: Math.min(...times), last: Math.max(...times) };
+    let first = Infinity;
+    let last = -Infinity;
+    for (const item of items) {
+      const time = Date.parse(item.capturedAt);
+      if (!Number.isFinite(time)) continue;
+      if (time < first) first = time;
+      if (time > last) last = time;
+    }
+    return first <= last ? { first, last } : null;
   }, [items]);
 
   const filtered = useMemo(() => {
@@ -36,15 +40,17 @@ export function InsightsView({ items, index, pending, onOpen, onShowFrames }: Pr
     const needle = query.trim().toLowerCase();
     const match = (label: string, summary: string, files: StudioItem[]) => {
       if (!needle) return true;
-      return [label, summary, ...files.map((item) => item.fileName)].join(" ").toLowerCase().includes(needle);
+      if (label.toLowerCase().includes(needle) || summary.toLowerCase().includes(needle)) return true;
+      return files.some((item) => item.fileName.toLowerCase().includes(needle));
     };
     return {
+      trips: trips.filter((trip) => match(trip.label, trip.summary, trip.items)),
       bursts: presented.bursts.filter((group) => match(group.label, group.summary, group.items)),
       cameras: overview.cameras.filter((bucket) => match(bucket.label, bucket.summary, bucket.items)),
       folders: overview.folders.filter((bucket) => match(bucket.label, bucket.summary, bucket.items)),
       months: overview.months.filter((bucket) => match(bucket.label, bucket.summary, bucket.items)),
     };
-  }, [overview, presented, query]);
+  }, [overview, presented, query, trips]);
 
   useEffect(() => {
     if (!filtered || !focus) return;
@@ -67,7 +73,7 @@ export function InsightsView({ items, index, pending, onOpen, onShowFrames }: Pr
 
   const active = resolveFocus(filtered, focus);
   const visibleCount =
-    trips.length +
+    filtered.trips.length +
     filtered.bursts.length +
     filtered.cameras.length +
     filtered.folders.length +
@@ -134,10 +140,10 @@ export function InsightsView({ items, index, pending, onOpen, onShowFrames }: Pr
             ) : null}
 
 
-            {trips.length > 0 ? (
-              <Section title="Trips" hint="GPS clusters a day or two apart" count={trips.length}>
+            {filtered.trips.length > 0 ? (
+              <Section title="Trips" hint="GPS clusters a day or two apart" count={filtered.trips.length}>
                 <Row>
-                  {trips.map((trip) => (
+                  {filtered.trips.map((trip) => (
                     <GroupCard
                       key={trip.id}
                       pressed={false}
@@ -295,12 +301,17 @@ function FocusTray({
   onOpen: (id: string) => void;
   onReveal: () => void;
 }) {
+  const MAX_PREVIEW = 60;
+  const shown = items.length > MAX_PREVIEW ? items.slice(0, MAX_PREVIEW) : items;
   return (
     <section className="rounded-2xl border border-line bg-card p-3">
       <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
         <div className="min-w-0">
           <h2 className="truncate text-sm font-medium">{title}</h2>
-          <p className="text-[11px] text-mute">{summary}</p>
+          <p className="text-[11px] text-mute">
+            {summary}
+            {items.length > MAX_PREVIEW ? ` · showing first ${MAX_PREVIEW}` : ""}
+          </p>
         </div>
         <button
           type="button"
@@ -312,7 +323,7 @@ function FocusTray({
         </button>
       </div>
       <div className="grid grid-cols-[repeat(auto-fill,minmax(6.5rem,1fr))] gap-2">
-        {items.map((item) => (
+        {shown.map((item) => (
           <button key={item.id} type="button" onClick={() => onOpen(item.id)} className="block w-full text-left" title={item.fileName}>
             <div className="aspect-square overflow-hidden rounded-xl border border-line bg-studio">
               <FrameStill id={item.id} fileName={item.fileName} src={item.previewUrl} />

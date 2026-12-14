@@ -18,11 +18,15 @@ pub struct UpdateCheck {
     pub notes: Option<String>,
 }
 
-/// Compare dotted numeric versions. Pre-release suffixes are ignored.
+/// Compare dotted numeric versions. Pre-release and build suffixes are ignored.
 fn parse_version(value: &str) -> Vec<i64> {
-    value
+    let core = value
+        .trim()
         .trim_start_matches('v')
-        .split(|c: char| !c.is_ascii_digit())
+        .split(['-', '+'])
+        .next()
+        .unwrap_or("");
+    core.split('.')
         .filter(|part| !part.is_empty())
         .filter_map(|part| part.parse::<i64>().ok())
         .collect()
@@ -104,5 +108,7 @@ mod tests {
     fn ignores_prerelease_suffix() {
         assert!(version_gt("v0.3.0-beta", "0.2.0"));
         assert!(!version_gt("v0.2.0-beta", "0.2.0"));
+        assert!(!version_gt("v0.2.0-beta.1", "0.2.0"));
+        assert!(!version_gt("v0.4.1-rc.2+123", "0.4.1"));
     }
 }

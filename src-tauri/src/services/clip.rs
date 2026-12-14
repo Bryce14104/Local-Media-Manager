@@ -53,17 +53,22 @@ pub struct ClipTag {
     pub score: f32,
 }
 
-static SHARED: Mutex<Option<Clip>> = Mutex::new(None);
+static SHARED: Mutex<Option<(usize, Clip)>> = Mutex::new(None);
+static MODELS_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+pub fn set_models_dir(dir: PathBuf) {
+    let _ = MODELS_DIR.set(dir);
+}
 
 pub fn with_engine<T>(
     threads: usize,
     op: impl FnOnce(&mut Clip) -> Result<T, VisionError>,
 ) -> Result<T, VisionError> {
     let mut guard = SHARED.lock().unwrap_or_else(|err| err.into_inner());
-    if guard.is_none() {
-        *guard = Some(load(threads)?);
+    if guard.as_ref().is_none_or(|(current, _)| *current != threads) {
+        *guard = Some((threads, load(threads)?));
     }
-    op(guard.as_mut().expect("clip engine"))
+    op(&mut guard.as_mut().expect("clip engine").1)
 }
 
 pub fn load(threads: usize) -> Result<Clip, VisionError> {
@@ -347,6 +352,9 @@ fn session(
 
 fn model_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
+    if let Some(dir) = MODELS_DIR.get() {
+        dirs.push(dir.clone());
+    }
     if let Ok(dir) = std::env::var("SHELF_MODELS") {
         dirs.push(PathBuf::from(dir));
     }
@@ -370,23 +378,16 @@ fn model_path(file_name: &str) -> PathBuf {
 }
 
 fn writable_models_dir() -> PathBuf {
+    if let Some(dir) = MODELS_DIR.get() {
+        let _ = std::fs::create_dir_all(dir);
+        return dir.clone();
+    }
     if let Ok(dir) = std::env::var("SHELF_MODELS") {
         let path = PathBuf::from(dir);
         let _ = std::fs::create_dir_all(&path);
         return path;
     }
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("models")
-}
-
-pub(crate) fn ensure_face_models(
-    det: &str,
-    det_url: &str,
-    rec: &str,
-    rec_url: &str,
-) -> Result<(), VisionError> {
-    ensure_file(det, det_url)?;
-    ensure_file(rec, rec_url)?;
-    Ok(())
 }
 
 fn ensure_file(file_name: &str, url: &str) -> Result<PathBuf, VisionError> {
@@ -399,14 +400,40 @@ fn ensure_file(file_name: &str, url: &str) -> Result<PathBuf, VisionError> {
         std::fs::create_dir_all(parent).map_err(|err| VisionError::Decode(err.to_string()))?;
     }
     eprintln!("shelf index: downloading {file_name}");
-    let tmp = dest.with_file_name(format!("{file_name}.part"));
-    let response = ureq::get(url)
+    let tmp = dest.with_file_name(format!("{file_name}.{}.part", std::process::id()));
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(std::time::Duration::from_secs(20))
+        .timeout_read(std::time::Duration::from_secs(120))
+        .build();
+    let response = agent
+        .get(url)
         .call()
         .map_err(|err| VisionError::Decode(format!("download {file_name}: {err}")))?;
+    let expected_len = response
+        .header("Content-Length")
+        .and_then(|value| value.parse::<u64>().ok());
     let mut reader = response.into_reader();
-    let mut file = std::fs::File::create(&tmp).map_err(|err| VisionError::Decode(err.to_string()))?;
-    std::io::copy(&mut reader, &mut file).map_err(|err| VisionError::Decode(err.to_string()))?;
-    std::fs::rename(&tmp, &dest).map_err(|err| VisionError::Decode(err.to_string()))?;
+    let copied = (|| -> std::io::Result<u64> {
+        let mut file = std::fs::File::create(&tmp)?;
+        std::io::copy(&mut reader, &mut file)
+    })();
+    let bytes_written = match copied {
+        Ok(n) => n,
+        Err(err) => {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(VisionError::Decode(err.to_string()));
+        }
+    };
+    if bytes_written <= 1_000 || expected_len.is_some_and(|want| bytes_written != want) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(VisionError::Decode(format!(
+            "download {file_name}: incomplete transfer ({bytes_written} bytes)"
+        )));
+    }
+    if let Err(err) = super::replace_file(&tmp, &dest) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(VisionError::Decode(err.to_string()));
+    }
     Ok(dest)
 }
 

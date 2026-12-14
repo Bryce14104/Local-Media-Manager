@@ -1,31 +1,42 @@
-//! Serves local files to the webview without the asset-protocol scope.
+//! Serves cataloged local files to the webview over the `shelf://` protocol.
 //!
 //! `convertFileSrc(path, "shelf")` becomes `shelf://localhost/<urlencoded path>`
 //! on Linux/macOS and `http://shelf.localhost/<urlencoded path>` on Windows.
 
+use crate::db::Library;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use tauri::http::{header, Request, Response, StatusCode, response::Builder};
 
-pub fn handle(request: Request<Vec<u8>>) -> Response<Vec<u8>> {
+/// Maximum bytes returned per HTTP Range chunk so large 4K videos stream without OOM.
+const MAX_RANGE_CHUNK: u64 = 4 * 1024 * 1024;
+
+pub fn handle(request: Request<Vec<u8>>, library: Option<&Library>) -> Response<Vec<u8>> {
+    let origin = allowed_origin(&request);
     if request.method() == "OPTIONS" {
-        return cors(Response::builder().status(StatusCode::NO_CONTENT))
+        return cors(Response::builder().status(StatusCode::NO_CONTENT), origin)
             .body(Vec::new())
-            .unwrap_or_else(|_| empty(StatusCode::NO_CONTENT));
+            .unwrap_or_else(|_| empty(StatusCode::NO_CONTENT, origin));
     }
     let Some(path) = path_from_request(&request) else {
-        return empty(StatusCode::BAD_REQUEST);
+        return empty(StatusCode::BAD_REQUEST, origin);
     };
     if !path.is_file() {
         eprintln!("shelf media: missing {}", path.display());
-        return empty(StatusCode::NOT_FOUND);
+        return empty(StatusCode::NOT_FOUND, origin);
     }
-    match serve(&path, &request) {
+    if let Some(lib) = library
+        && !lib.is_allowed_media_path(&path)
+    {
+        eprintln!("shelf media: blocked unindexed path {}", path.display());
+        return empty(StatusCode::FORBIDDEN, origin);
+    }
+    match serve(&path, &request, origin) {
         Ok(response) => response,
         Err(error) => {
             eprintln!("shelf media: {} ({error})", path.display());
-            empty(StatusCode::INTERNAL_SERVER_ERROR)
+            empty(StatusCode::INTERNAL_SERVER_ERROR, origin)
         }
     }
 }
@@ -40,51 +51,68 @@ fn path_from_request(request: &Request<Vec<u8>>) -> Option<PathBuf> {
     Some(PathBuf::from(decoded))
 }
 
-fn serve(path: &Path, request: &Request<Vec<u8>>) -> std::io::Result<Response<Vec<u8>>> {
+fn serve(path: &Path, request: &Request<Vec<u8>>, origin: Option<&str>) -> std::io::Result<Response<Vec<u8>>> {
+    let is_head = request.method() == "HEAD";
     if let Some(jpeg) = camera_preview_jpeg(path) {
-        return Ok(cors(Response::builder().status(StatusCode::OK))
+        let len = jpeg.len().to_string();
+        return Ok(cors(Response::builder().status(StatusCode::OK), origin)
             .header(header::CONTENT_TYPE, "image/jpeg")
             .header(header::ACCEPT_RANGES, "none")
-            .header(header::CONTENT_LENGTH, jpeg.len().to_string())
-            .body(jpeg)
-            .unwrap_or_else(|_| empty(StatusCode::OK)));
+            .header(header::CONTENT_LENGTH, len)
+            .body(if is_head { Vec::new() } else { jpeg })
+            .unwrap_or_else(|_| empty(StatusCode::OK, origin)));
     }
     let mut file = File::open(path)?;
     let len = file.metadata()?.len();
     let mime = mime_of(path);
+    if is_head {
+        return Ok(cors(Response::builder().status(StatusCode::OK), origin)
+            .header(header::CONTENT_TYPE, mime)
+            .header(header::ACCEPT_RANGES, "bytes")
+            .header(header::CONTENT_LENGTH, len.to_string())
+            .body(Vec::new())
+            .unwrap_or_else(|_| empty(StatusCode::OK, origin)));
+    }
     let range = request
         .headers()
         .get(header::RANGE)
         .and_then(|value| value.to_str().ok())
         .and_then(parse_range);
-    if let Some((start, end)) = range {
-        let end = end.unwrap_or(len.saturating_sub(1)).min(len.saturating_sub(1));
-        if start > end {
-            return Ok(cors(Response::builder().status(StatusCode::RANGE_NOT_SATISFIABLE))
+    if let Some((start, requested_end)) = range {
+        if len == 0 || start >= len {
+            return Ok(cors(Response::builder().status(StatusCode::RANGE_NOT_SATISFIABLE), origin)
                 .header(header::CONTENT_RANGE, format!("bytes */{len}"))
                 .body(Vec::new())
-                .unwrap_or_else(|_| empty(StatusCode::RANGE_NOT_SATISFIABLE)));
+                .unwrap_or_else(|_| empty(StatusCode::RANGE_NOT_SATISFIABLE, origin)));
+        }
+        let max_end = start.saturating_add(MAX_RANGE_CHUNK - 1).min(len - 1);
+        let end = requested_end.unwrap_or(max_end).min(max_end);
+        if start > end {
+            return Ok(cors(Response::builder().status(StatusCode::RANGE_NOT_SATISFIABLE), origin)
+                .header(header::CONTENT_RANGE, format!("bytes */{len}"))
+                .body(Vec::new())
+                .unwrap_or_else(|_| empty(StatusCode::RANGE_NOT_SATISFIABLE, origin)));
         }
         let take = (end - start + 1) as usize;
         file.seek(SeekFrom::Start(start))?;
         let mut body = vec![0_u8; take];
         file.read_exact(&mut body)?;
-        return Ok(cors(Response::builder().status(StatusCode::PARTIAL_CONTENT))
+        return Ok(cors(Response::builder().status(StatusCode::PARTIAL_CONTENT), origin)
             .header(header::CONTENT_TYPE, mime)
             .header(header::ACCEPT_RANGES, "bytes")
             .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{len}"))
             .header(header::CONTENT_LENGTH, take.to_string())
             .body(body)
-            .unwrap_or_else(|_| empty(StatusCode::PARTIAL_CONTENT)));
+            .unwrap_or_else(|_| empty(StatusCode::PARTIAL_CONTENT, origin)));
     }
     let mut body = Vec::new();
     file.read_to_end(&mut body)?;
-    Ok(cors(Response::builder().status(StatusCode::OK))
+    Ok(cors(Response::builder().status(StatusCode::OK), origin)
         .header(header::CONTENT_TYPE, mime)
         .header(header::ACCEPT_RANGES, "bytes")
         .header(header::CONTENT_LENGTH, body.len().to_string())
         .body(body)
-        .unwrap_or_else(|_| empty(StatusCode::OK)))
+        .unwrap_or_else(|_| empty(StatusCode::OK, origin)))
 }
 
 fn parse_range(header: &str) -> Option<(u64, Option<u64>)> {
@@ -102,9 +130,9 @@ fn camera_preview_jpeg(path: &Path) -> Option<Vec<u8>> {
         .and_then(|ext| ext.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    if matches!(
+    if !matches!(
         kind.as_str(),
-        "jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp" | "mp4" | "mov" | "m4v" | "mkv" | "avi" | "webm"
+        "raw" | "cr2" | "cr3" | "nef" | "arw" | "dng" | "orf" | "rw2" | "raf" | "pef" | "srw"
     ) {
         return None;
     }
@@ -130,15 +158,33 @@ fn mime_of(path: &Path) -> &'static str {
     }
 }
 
-fn cors(builder: Builder) -> Builder {
-    builder
-        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
-        .header(header::ACCESS_CONTROL_ALLOW_METHODS, "GET, HEAD, OPTIONS")
-        .header(header::ACCESS_CONTROL_ALLOW_HEADERS, "*")
+fn allowed_origin(request: &Request<Vec<u8>>) -> Option<&str> {
+    let origin = request.headers().get(header::ORIGIN)?.to_str().ok()?;
+    match origin {
+        "tauri://localhost"
+        | "http://tauri.localhost"
+        | "https://tauri.localhost"
+        | "http://localhost:1420"
+        | "http://127.0.0.1:1420" => Some(origin),
+        _ => None,
+    }
 }
 
-fn empty(status: StatusCode) -> Response<Vec<u8>> {
-    cors(Response::builder().status(status))
+fn cors(builder: Builder, origin: Option<&str>) -> Builder {
+    let builder = if let Some(origin) = origin {
+        builder
+            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin)
+            .header(header::VARY, "Origin")
+    } else {
+        builder
+    };
+    builder
+        .header(header::ACCESS_CONTROL_ALLOW_METHODS, "GET, HEAD, OPTIONS")
+        .header(header::ACCESS_CONTROL_ALLOW_HEADERS, "Range, Content-Type")
+}
+
+fn empty(status: StatusCode, origin: Option<&str>) -> Response<Vec<u8>> {
+    cors(Response::builder().status(status), origin)
         .body(Vec::new())
         .unwrap_or_else(|_| Response::new(Vec::new()))
 }
@@ -184,7 +230,7 @@ mod tests {
     fn camera_raw_serves_the_embedded_jpeg() {
         let dir = tempfile::tempdir().unwrap();
         let jpeg_path = dir.path().join("inner.jpg");
-        let mut picture = image::RgbImage::from_pixel(320, 240, image::Rgb([40, 80, 120]));
+        let picture = image::RgbImage::from_pixel(320, 240, image::Rgb([40, 80, 120]));
         picture.save_with_format(&jpeg_path, image::ImageFormat::Jpeg).unwrap();
         let jpeg = std::fs::read(&jpeg_path).unwrap();
         let mut raw = b"DNG\0".to_vec();
@@ -195,5 +241,28 @@ mod tests {
         let preview = camera_preview_jpeg(&source).expect("embedded jpeg");
         assert!(preview.starts_with(&[0xff, 0xd8]));
         assert!(camera_preview_jpeg(&jpeg_path).is_none());
+    }
+
+    #[test]
+    fn empty_file_range_returns_416_and_blocks_unindexed_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::open(dir.path().join("library.sqlite")).unwrap();
+        let zero = dir.path().join("empty.mp4");
+        std::fs::write(&zero, b"").unwrap();
+        let req = Request::builder()
+            .uri(format!("shelf://localhost/{}", zero.to_string_lossy()))
+            .header(header::RANGE, "bytes=0-")
+            .body(Vec::new())
+            .unwrap();
+        let blocked = handle(req, Some(&library));
+        assert_eq!(blocked.status(), StatusCode::FORBIDDEN);
+
+        let req2 = Request::builder()
+            .uri(format!("shelf://localhost/{}", zero.to_string_lossy()))
+            .header(header::RANGE, "bytes=0-")
+            .body(Vec::new())
+            .unwrap();
+        let res = handle(req2, None);
+        assert_eq!(res.status(), StatusCode::RANGE_NOT_SATISFIABLE);
     }
 }

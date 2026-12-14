@@ -14,7 +14,7 @@ import {
   searchEmbeddings,
   similarTo,
   cloneVirtual,
-  copyOriginals,
+  copyNewFromRoot,
   downloadOriginals,
   previewImport,
   relinkFolder,
@@ -36,7 +36,6 @@ import {
   saveSettings,
   backupStatus,
   saveBackupRule,
-  removeBackupRule,
   runBackup,
   setBackupDestination,
   removeFromLibrary,
@@ -49,6 +48,8 @@ import {
   setRotation,
   setDevelop,
   albumMediaIds,
+  createAlbum,
+  addToAlbum,
   exportMedia,
   writeBytes,
   listAlbums,
@@ -114,7 +115,7 @@ import { numericSuffix } from "./insights";
 import { DEFAULT_SETTINGS } from "../lib/settings";
 import { readSlideshowSettings, writeSlideshowSettings, type SlideshowSettings } from "./slideshow";
 import type { MapZoom } from "./mapRegions";
-import { applySearchMode, filterLabel, matchesFilters, parseQuery, suggestions, upsertFilter } from "./query";
+import { applySearchMode, filterItems, filterLabel, parseQuery, suggestions, upsertFilter } from "./query";
 import type {
   ActiveFilter,
   GeoBounds,
@@ -323,8 +324,7 @@ export function Workspace() {
 
   async function toggleBackupRule(fingerprint: string, label: string, enabled: boolean) {
     try {
-      if (enabled) await saveBackupRule(fingerprint, label, true);
-      else await removeBackupRule(fingerprint);
+      await saveBackupRule(fingerprint, label, enabled);
       refreshBackup();
     } catch (error) {
       reportError(error);
@@ -354,6 +354,7 @@ export function Workspace() {
   const [telemetry, setTelemetry] = useState<Telemetry>(INITIAL_TELEMETRY);
 
   const dupes = useMemo(() => duplicateIds(items), [items]);
+  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
   const resolvedFilters = useMemo(
     () =>
       [
@@ -363,20 +364,33 @@ export function Workspace() {
     [dupes, filters, needsLook],
   );
   const visible = useMemo(
-    () => sortItems(items.filter((item) => matchesFilters(item, resolvedFilters)), sort),
+    () => sortItems(filterItems(items, resolvedFilters), sort),
     [items, resolvedFilters, sort],
   );
   const palette = useMemo(() => suggestions(query, items, aiSearch), [query, items, aiSearch]);
   itemsRef.current = items;
   const primary = items.find((item) => item.id === primaryId) ?? null;
   const primaryCopies = useMemo(() => (primary ? otherCopies(items, primary) : []), [items, primary]);
-  const lightboxPool = visible.some((item) => item.id === lightboxId) ? visible : items;
+  const lightboxPool = useMemo(
+    () => (visible.some((item) => item.id === lightboxId) ? visible : items),
+    [items, lightboxId, visible],
+  );
   const lightboxIndex = lightboxPool.findIndex((item) => item.id === lightboxId);
   const lightboxItem = lightboxIndex >= 0 ? (lightboxPool[lightboxIndex] ?? null) : null;
+  const lightboxStrip = useMemo(
+    () => (lightboxItem ? burstStrip(lightboxPool, lightboxItem) : []),
+    [lightboxItem, lightboxPool],
+  );
   const comparePair: [StudioItem | null, StudioItem | null] = [
     items.find((item) => item.id === selectedIds[0]) ?? null,
     items.find((item) => item.id === selectedIds[1]) ?? null,
   ];
+  const hasEnabledBackupRules = useMemo(
+    () => Boolean(backup?.destination && backup.rules.some((rule) => rule.enabled)),
+    [backup],
+  );
+  const backupRef = useRef<BackupStatus | null>(null);
+  backupRef.current = backup;
 
   useEffect(() => {
     if (!desktopBridgeAvailable()) return;
@@ -448,15 +462,25 @@ export function Workspace() {
     if (!desktopBridgeAvailable()) return;
     let stop: (() => void) | undefined;
     let cancel = false;
+    const pending: StudioItem[] = [];
+    let timer: number | null = null;
+    const flush = () => {
+      timer = null;
+      if (cancel || pending.length === 0) return;
+      const batch = pending.splice(0, pending.length);
+      setItems((current) => mergeItems(batch, current));
+    };
     void listen<MediaRecord>("media-ready", (event) => {
-      const item = presentRecord(event.payload);
-      setItems((current) => mergeItems([item], current));
+      pending.push(presentRecord(event.payload));
+      if (timer != null) return;
+      timer = window.setTimeout(flush, 150);
     }).then((unlisten) => {
       if (cancel) unlisten();
       else stop = unlisten;
     });
     return () => {
       cancel = true;
+      if (timer != null) window.clearTimeout(timer);
       stop?.();
     };
   }, []);
@@ -465,7 +489,9 @@ export function Workspace() {
     if (!desktopBridgeAvailable()) return;
     let stop: (() => void) | undefined;
     let cancel = false;
+    let doneTimer: number | null = null;
     void listen<JobProgress>("library-progress", (event) => {
+      if (cancel) return;
       const job = event.payload;
       if (job.phase === "warning") {
         setFfmpegOk(false);
@@ -475,17 +501,22 @@ export function Workspace() {
       if (job.phase === "done") {
         void fetchLibrary()
           .then(async ({ media }) => {
+            if (cancel) return;
             const snapshot = await fetchInsights().catch(() => null);
+            if (cancel) return;
             const library = media.map(presentRecord);
             setItems(snapshot ? applyInsights(library, snapshot) : library);
           })
           .catch(() => undefined);
         void fetchConcepts()
           .then((concepts) => {
+            if (cancel) return;
             setConceptIndex(concepts);
             setConceptsLive(true);
           })
-          .catch(() => setConceptsLive(false));
+          .catch(() => {
+            if (!cancel) setConceptsLive(false);
+          });
         const token = jobToken.current;
         setTelemetry((current) => ({
           ...current,
@@ -496,8 +527,10 @@ export function Workspace() {
             ? { phase: job.phase, label: job.label, done: job.done, total: Math.max(job.total, 1) }
             : null,
         }));
-        window.setTimeout(() => {
-          if (jobToken.current !== token) return;
+        if (doneTimer != null) window.clearTimeout(doneTimer);
+        doneTimer = window.setTimeout(() => {
+          doneTimer = null;
+          if (cancel || jobToken.current !== token) return;
           setTelemetry((current) => ({
             ...current,
             scanLabel: "Idle · catalog ready",
@@ -525,6 +558,7 @@ export function Workspace() {
     });
     return () => {
       cancel = true;
+      if (doneTimer != null) window.clearTimeout(doneTimer);
       stop?.();
     };
   }, []);
@@ -558,7 +592,7 @@ export function Workspace() {
   }
 
   useEffect(() => {
-    if (!desktopBridgeAvailable() || !autoScanOnPlug || locked) return;
+    if (!desktopBridgeAvailable() || locked || (!autoScanOnPlug && !hasEnabledBackupRules)) return;
     let cancel = false;
     let previous: VolumeRecord[] | null = null;
 
@@ -578,38 +612,48 @@ export function Workspace() {
       try {
         for (const volume of plugged) {
           if (cancel) return;
-          setTelemetry((current) => ({
-            ...current,
-            scanLabel: `Scanning ${volume.label}`,
-            syncLabel: "SQLite · writing",
-          }));
-          const report = await rescanWatched(volume.fingerprint);
-          if (cancel) return;
-          const { media } = await fetchLibrary();
-          await paintLibrary(media);
-          await refreshSources();
-          previous = await listVolumes().catch(() => next);
-          const line = report.indexed
-            ? `${volume.label} is back — ${report.indexed} new · ${report.unchanged} unchanged`
-            : `${volume.label} is back — no new files`;
-          setToast(line);
-          setTelemetry((current) => ({
-            ...current,
-            scanLabel: line,
-          }));
-          // Back up this drive if a rule is enabled for it.
-          void runBackup(volume.fingerprint)
-            .then((backupReport) => {
-              if (cancel) return;
-              if (backupReport.copied > 0) {
-                setToast(`Backed up ${backupReport.copied} files from ${volume.label}`);
-              }
-              refreshBackup();
-            })
-            .catch(() => undefined);
+          if (autoScanOnPlug) {
+            setTelemetry((current) => ({
+              ...current,
+              scanLabel: `Scanning ${volume.label}`,
+              syncLabel: "SQLite · writing",
+            }));
+            const report = await rescanWatched(volume.fingerprint);
+            if (cancel) return;
+            const { media } = await fetchLibrary();
+            if (cancel) return;
+            await paintLibrary(media);
+            if (cancel) return;
+            await refreshSources();
+            if (cancel) return;
+            previous = await listVolumes().catch(() => next);
+            const line = report.indexed
+              ? `${volume.label} is back — ${report.indexed} new · ${report.unchanged} unchanged`
+              : `${volume.label} is back — no new files`;
+            setToast(line);
+            setTelemetry((current) => ({
+              ...current,
+              scanLabel: line,
+            }));
+          }
+          // Back up this drive if a rule is enabled for it, even when autoScanOnPlug is off.
+          const hasRule = backupRef.current?.rules.some(
+            (rule) => rule.source_fingerprint === volume.fingerprint && rule.enabled,
+          );
+          if (hasRule && backupRef.current?.destination) {
+            void runBackup(volume.fingerprint)
+              .then((backupReport) => {
+                if (cancel) return;
+                if (backupReport.copied > 0) {
+                  setToast(`Backed up ${backupReport.copied} files from ${volume.label}`);
+                }
+                refreshBackup();
+              })
+              .catch(() => undefined);
+          }
         }
       } catch (error) {
-        setTelemetry((current) => ({ ...current, scanLabel: errorMessage(error) }));
+        if (!cancel) setTelemetry((current) => ({ ...current, scanLabel: errorMessage(error) }));
       } finally {
         autoScanBusy.current = false;
       }
@@ -621,7 +665,7 @@ export function Workspace() {
       cancel = true;
       window.clearInterval(timer);
     };
-  }, [autoScanOnPlug, locked]);
+  }, [autoScanOnPlug, hasEnabledBackupRules, locked]);
 
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
@@ -1148,20 +1192,44 @@ export function Workspace() {
     });
   }
 
+  const developQueue = useRef<Map<string, DevelopSettings>>(new Map());
+  const developTimer = useRef<number | null>(null);
+
+  function flushDevelopWrites() {
+    if (developTimer.current != null) {
+      window.clearTimeout(developTimer.current);
+      developTimer.current = null;
+    }
+    if (developQueue.current.size === 0 || !desktopBridgeAvailable()) {
+      developQueue.current.clear();
+      return;
+    }
+    const entries = [...developQueue.current.entries()];
+    developQueue.current.clear();
+    for (const [id, next] of entries) {
+      const item = itemsRef.current.find((entry) => entry.id === id);
+      if (!item?.originalOnline || !item.sourcePath) continue;
+      const payload = isNeutralDevelop(next) ? null : JSON.stringify(next);
+      void setDevelop(item.sourcePath, payload).catch(() => undefined);
+    }
+  }
+
+  useEffect(() => {
+    return () => flushDevelopWrites();
+  }, []);
+
   function persistDevelop(id: string, next: DevelopSettings) {
-    const item = itemsRef.current.find((item) => item.id === id);
-    if (!item?.originalOnline) return;
-    const path = item.sourcePath;
-    if (!path || !desktopBridgeAvailable()) return;
-    const payload = isNeutralDevelop(next) ? null : JSON.stringify(next);
-    void setDevelop(path, payload).catch(() => undefined);
+    developQueue.current.set(id, next);
+    if (developTimer.current != null) window.clearTimeout(developTimer.current);
+    developTimer.current = window.setTimeout(flushDevelopWrites, 200);
   }
 
   function saveDevelop(id: string, next: DevelopSettings) {
     if (batchDevelop && selectedIds.length > 1) {
-      const chosen = new Set(
-        selectedIds.filter((id) => itemsRef.current.find((item) => item.id === id)?.originalOnline),
+      const onlineById = new Map(
+        itemsRef.current.filter((item) => item.originalOnline).map((item) => [item.id, item]),
       );
+      const chosen = new Set(selectedIds.filter((itemId) => onlineById.has(itemId)));
       setItems((current) =>
         current.map((item) => {
           if (!chosen.has(item.id)) return item;
@@ -1169,8 +1237,9 @@ export function Workspace() {
           return { ...item, develop: applyGrade(item.develop, next) };
         }),
       );
-      for (const item of items) {
-        if (!chosen.has(item.id)) continue;
+      for (const itemId of chosen) {
+        const item = onlineById.get(itemId);
+        if (!item) continue;
         persistDevelop(item.id, item.id === id ? next : applyGrade(item.develop, next));
       }
       return;
@@ -1180,13 +1249,17 @@ export function Workspace() {
   }
 
   function openBatchEdit() {
-    const first = items.find((item) => selectedIds.includes(item.id) && item.originalOnline);
+    const first = items.find((item) => selectedSet.has(item.id) && item.originalOnline);
     if (!first) {
-      const offline = items.find((item) => selectedIds.includes(item.id));
+      const offline = items.find((item) => selectedSet.has(item.id));
       requireOriginal(offline ?? null, () => undefined);
       return;
     }
-    setBatchDevelop(selectedIds.filter((id) => items.find((item) => item.id === id)?.originalOnline).length > 1);
+    const onlineCount = items.reduce(
+      (sum, item) => (selectedSet.has(item.id) && item.originalOnline ? sum + 1 : sum),
+      0,
+    );
+    setBatchDevelop(onlineCount > 1);
     setPrimaryId(first.id);
     lightboxIdRef.current = first.id;
     setLightboxId(first.id);
@@ -1194,9 +1267,9 @@ export function Workspace() {
   }
 
   async function autoGradeSelection() {
-    const chosen = items.filter((item) => selectedIds.includes(item.id) && item.originalOnline);
+    const chosen = items.filter((item) => selectedSet.has(item.id) && item.originalOnline);
     if (chosen.length === 0) {
-      const offline = items.find((item) => selectedIds.includes(item.id));
+      const offline = items.find((item) => selectedSet.has(item.id));
       requireOriginal(offline ?? null, () => undefined);
       return;
     }
@@ -1323,17 +1396,16 @@ export function Workspace() {
     }
   }
 
-  async function exportCopies() {
-    const chosen = items.filter((item) =>
-      (selectedIds.length > 0 ? selectedIds.includes(item.id) : visible.some((row) => row.id === item.id)) && item.sourcePath,
-    );
+  async function exportCopies(explicitDestination?: string) {
+    const pool = selectedIds.length > 0 ? items.filter((item) => selectedSet.has(item.id)) : visible;
+    const chosen = pool.filter((item) => item.sourcePath);
     const paths = chosen.map((item) => item.sourcePath as string);
     if (!desktopBridgeAvailable() || paths.length === 0) {
       setModal("export");
       return;
     }
     try {
-      const destination = await pickDirectory("Export copies");
+      const destination = explicitDestination?.trim() || (await pickDirectory("Export copies"));
       if (!destination) return;
       const report = await exportMedia(paths, destination);
       const parts = [`${report.originals} originals`, report.proxies ? `${report.proxies} 720p copies` : null]
@@ -1388,19 +1460,24 @@ export function Workspace() {
   }
 
   async function deleteSelected() {
-    const chosen = items.filter((item) => selectedIds.includes(item.id) && item.sourcePath);
+    const chosen = items.filter((item) => selectedSet.has(item.id) && item.sourcePath);
     const paths = chosen.map((item) => item.sourcePath as string);
     setConfirmDelete(false);
     if (!desktopBridgeAvailable() || paths.length === 0) return;
     try {
       const report = await deleteFromDisk(paths);
+      if (report.failed.length > 0) {
+        await reloadLibrary();
+        setSelectedIds([]);
+        setPrimaryId(null);
+        setTelemetry((current) => ({ ...current, scanLabel: report.failed[0] ?? "Some files stayed on disk" }));
+        setToast(report.failed[0] ?? "Some files could not be deleted");
+        return;
+      }
       const removed = new Set(chosen.map((item) => item.id));
       setItems((current) => current.filter((item) => !removed.has(item.id)));
       setSelectedIds([]);
       setPrimaryId((current) => (current && removed.has(current) ? null : current));
-      if (report.failed.length > 0) {
-        setTelemetry((current) => ({ ...current, scanLabel: report.failed[0] ?? "Some files stayed on disk" }));
-      }
     } catch (error) {
       setTelemetry((current) => ({ ...current, scanLabel: errorMessage(error) }));
     }
@@ -1462,12 +1539,21 @@ export function Workspace() {
     try {
       const destination = await pickDirectory("Copy new files here");
       if (!destination) return;
-      const paths = importPreview.newFiles.map((file) => file.path);
+      const roots = pendingImportRoots && pendingImportRoots.length > 0 ? pendingImportRoots : [importPreview.root];
       setImportBusy(true);
-      setImportMessage(`Copying ${paths.length} files`);
-      await copyOriginals(paths, destination);
+      setImportMessage(`Copying ${importPreview.newCount} new files…`);
+      let totalCopied = 0;
+      for (const root of roots) {
+        totalCopied += await copyNewFromRoot(root, destination);
+      }
       setPendingImportRoots(null);
       setImportPreview(null);
+      if (totalCopied === 0) {
+        setImportBusy(false);
+        setImportMessage(null);
+        setToast("No new files to copy");
+        return;
+      }
       await ingestPaths([destination]);
     } catch (error) {
       setImportError(errorMessage(error));
@@ -1497,11 +1583,43 @@ export function Workspace() {
     setItems(snapshot ? applyInsights(library, snapshot) : library);
   }
 
+  async function reloadAfterLibrarySwitch() {
+    flushDevelopWrites();
+    setFilters([]);
+    setNeedsLook(false);
+    setSelectedIds([]);
+    setSelectMode(false);
+    setPrimaryId(null);
+    lightboxIdRef.current = null;
+    setLightboxId(null);
+    setDevelopOpen(false);
+    setBatchDevelop(false);
+    setConceptIndex(null);
+    await reloadLibrary();
+    const [nextEnt, nextSettings, nextBackup, nextConcepts] = await Promise.all([
+      readEntitlement(),
+      getSettings().catch(() => null),
+      backupStatus().catch(() => null),
+      fetchConcepts().catch(() => null),
+    ]);
+    setEntitlement(nextEnt);
+    if (nextSettings) setSettings(nextSettings);
+    if (nextBackup) setBackup(nextBackup);
+    if (nextConcepts) {
+      setConceptIndex(nextConcepts);
+      setConceptsLive(true);
+    } else {
+      setConceptsLive(false);
+    }
+  }
+
   async function openAnotherLibrary() {
     const folder = await pickDirectory("Open a Shelf library folder");
     if (!folder) return;
-    await openLibrary(`${folder.replace(/\/$/, "")}/library.sqlite`);
-    await reloadLibrary();
+    const sep = folder.includes("\\") ? "\\" : "/";
+    const base = folder.replace(/[/\\]+$/, "");
+    await openLibrary(`${base}${sep}library.sqlite`);
+    await reloadAfterLibrarySwitch();
     setModal(null);
   }
 
@@ -1510,8 +1628,40 @@ export function Workspace() {
     const folder = await pickDirectory("New library folder");
     if (!folder) return;
     await newLibrary(folder);
-    await reloadLibrary();
+    await reloadAfterLibrarySwitch();
     setModal(null);
+  }
+
+  async function handleCreateAlbum(name: string) {
+    if (!desktopBridgeAvailable()) return;
+    try {
+      const created = await createAlbum(name);
+      setAlbums((current) => [...current, created].sort((a, b) => a.name.localeCompare(b.name)));
+      setToast(`Created album “${created.name}”`);
+    } catch (error) {
+      reportError(error);
+    }
+  }
+
+  async function handleAddToAlbum(albumId: number) {
+    if (!desktopBridgeAvailable()) return;
+    const mediaIds = selectedIds
+      .map((id) => numericSuffix(id, "library-"))
+      .filter((id): id is number => id != null);
+    if (mediaIds.length === 0) return;
+    try {
+      const added = await addToAlbum(albumId, mediaIds);
+      const nextAlbums = await listAlbums().catch(() => null);
+      if (nextAlbums) setAlbums(nextAlbums);
+      const album = (nextAlbums ?? albums).find((entry) => entry.id === albumId);
+      setToast(
+        added > 0
+          ? `Added ${added} ${added === 1 ? "frame" : "frames"} to ${album?.name ?? "album"}`
+          : `Already in ${album?.name ?? "album"}`,
+      );
+    } catch (error) {
+      reportError(error);
+    }
   }
 
   async function exportTravel() {
@@ -1646,13 +1796,13 @@ export function Workspace() {
 
   function saveNotes(id: string, notes: string) {
     setItems((current) => current.map((item) => (item.id === id ? { ...item, notes } : item)));
-    const path = items.find((item) => item.id === id)?.sourcePath;
+    const path = itemsRef.current.find((item) => item.id === id)?.sourcePath;
     if (path && desktopBridgeAvailable()) void setNotes(path, notes || null).catch(() => undefined);
   }
 
   function saveKeywords(id: string, keywords: string[]) {
     setItems((current) => current.map((item) => (item.id === id ? { ...item, keywords } : item)));
-    const path = items.find((item) => item.id === id)?.sourcePath;
+    const path = itemsRef.current.find((item) => item.id === id)?.sourcePath;
     if (path && desktopBridgeAvailable()) void setKeywords(path, keywords).catch(() => undefined);
   }
 
@@ -1666,6 +1816,11 @@ export function Workspace() {
     if (!item.sourcePath || !desktopBridgeAvailable()) return;
     try {
       const hits = await similarTo(item.sourcePath);
+      if (hits.length === 0) {
+        setToast(`No similar frames found for ${item.fileName}`);
+        return;
+      }
+      const hitMap = new Map(hits.map((entry) => [`library-${entry.mediaId}`, entry]));
       setFilters((current) =>
         upsertFilter(
           current.filter((filter) => filter.kind !== "visual"),
@@ -1678,7 +1833,7 @@ export function Workspace() {
       );
       setItems((current) =>
         current.map((row) => {
-          const hit = hits.find((entry) => `library-${entry.mediaId}` === row.id);
+          const hit = hitMap.get(row.id);
           return hit ? { ...row, matchReasons: [`similar ${hit.score.toFixed(2)}`] } : row;
         }),
       );
@@ -1689,9 +1844,9 @@ export function Workspace() {
   }
 
   async function makeVirtualCopy() {
-    const item = items.find((row) => selectedIds.includes(row.id) && row.sourcePath && row.originalOnline);
+    const item = items.find((row) => selectedSet.has(row.id) && row.sourcePath && row.originalOnline);
     if (!item?.sourcePath) {
-      requireOriginal(items.find((row) => selectedIds.includes(row.id)) ?? null, () => undefined);
+      requireOriginal(items.find((row) => selectedSet.has(row.id)) ?? null, () => undefined);
       return;
     }
     try {
@@ -1717,20 +1872,32 @@ export function Workspace() {
     }
   }
 
-  function exportSelection(format: string, destination: string) {
+  function exportSelection(format: string, destination: string, watermark = "") {
     const count = selectedIds.length > 0 ? selectedIds.length : visible.length;
     setModal(null);
-    const chosen = items.filter((item) =>
-      (selectedIds.length > 0 ? selectedIds.includes(item.id) : visible.some((row) => row.id === item.id)),
-    );
+    const chosen = selectedIds.length > 0 ? items.filter((item) => selectedSet.has(item.id)) : visible;
+    const sep = destination.includes("\\") ? "\\" : "/";
+    const baseDir = destination.replace(/[/\\]+$/, "");
+    const usedNames = new Set<string>();
+    const uniqueName = (stem: string, ext: string) => {
+      let candidate = `${stem}.${ext}`;
+      let n = 1;
+      while (usedNames.has(candidate.toLowerCase())) {
+        candidate = `${stem}-${n}.${ext}`;
+        n += 1;
+      }
+      usedNames.add(candidate.toLowerCase());
+      return candidate;
+    };
     if (format === "Subclip" && desktopBridgeAvailable()) {
       void (async () => {
         let wrote = 0;
         for (const item of chosen) {
           if (item.format !== "video" || !item.sourcePath) continue;
           try {
-            const name = item.fileName.replace(/\.[^.]+$/, "") + "-clip.mp4";
-            await exportSubclip(item.sourcePath, `${destination.replace(/\/$/, "")}/${name}`);
+            const stem = item.fileName.replace(/\.[^.]+$/, "") + "-clip";
+            const name = uniqueName(stem, "mp4");
+            await exportSubclip(item.sourcePath, `${baseDir}${sep}${name}`);
             wrote += 1;
           } catch (error) {
             setTelemetry((current) => ({ ...current, scanLabel: errorMessage(error) }));
@@ -1759,32 +1926,38 @@ export function Workspace() {
     if (format !== "Original" && desktopBridgeAvailable()) {
       void (async () => {
         let wrote = 0;
+        let failed = 0;
         for (const item of chosen) {
           try {
             const blob = await renderExportBlob(item, item.develop, {
               ...DEFAULT_EXPORT,
-              format: format === "TIFF" ? "TIFF" : "JPEG",
-              watermark: "Shelf",
+              format: "JPEG",
+              watermark,
             });
-            const name = item.fileName.replace(/\.[^.]+$/, "") + ".jpg";
-            await writeBytes(`${destination.replace(/\/$/, "")}/${name}`, await blobToBytes(blob));
+            const stem = item.fileName.replace(/\.[^.]+$/, "") || "frame";
+            const name = uniqueName(stem, "jpg");
+            await writeBytes(`${baseDir}${sep}${name}`, await blobToBytes(blob));
             wrote += 1;
-          } catch {
-            // Fall back to copy originals below.
+          } catch (error) {
+            failed += 1;
+            setTelemetry((current) => ({ ...current, scanLabel: errorMessage(error) }));
           }
         }
         setTelemetry((current) => ({
           ...current,
-          exportLabel: wrote > 0 ? `Exported ${wrote} graded JPEG to ${destination}` : `Export queued · ${count} · ${format}`,
+          exportLabel:
+            wrote > 0
+              ? `Exported ${wrote} graded JPEG${wrote === 1 ? "" : "s"}${failed ? ` · ${failed} skipped` : ""} to ${destination}`
+              : `Export failed for ${count} ${count === 1 ? "frame" : "frames"}`,
         }));
       })();
       return;
     }
     setTelemetry((current) => ({
       ...current,
-      exportLabel: `Export queued · ${count} · ${format} · ${destination}`,
+      exportLabel: `Exporting ${count} · ${format} · ${destination}`,
     }));
-    void exportCopies();
+    void exportCopies(destination);
   }
 
   return (
@@ -1905,9 +2078,10 @@ export function Workspace() {
                 });
             }}
             onOpenAlbum={(album) => void openAlbum(album)}
+            onCreateAlbum={desktop ? (name) => void handleCreateAlbum(name) : undefined}
           />
         ) : null}
-        {preset === "compare" && comparePair[0] && comparePair[1] ? (
+        {preset === "compare" ? (
           <ComparePane pair={comparePair} onClear={() => setSelectedIds([])} />
         ) : viewMode === "insights" ? (
           <InsightsView
@@ -1965,8 +2139,8 @@ export function Workspace() {
             }}
             onColor={(color) => primary && colorItem(primary.id, color)}
             onRotate={() => primary && rotateItem(primary.id)}
-            onNotes={(notes) => primary && saveNotes(primary.id, notes)}
-            onKeywords={(keywords) => primary && saveKeywords(primary.id, keywords)}
+            onNotes={(id, notes) => saveNotes(id, notes)}
+            onKeywords={(id, keywords) => saveKeywords(id, keywords)}
             onCopyPath={() => primary && copyItemPath(primary)}
             otherCopies={primaryCopies}
             onRevealCopy={revealCopy}
@@ -2005,8 +2179,8 @@ export function Workspace() {
           }}
           onColor={(color) => primary && colorItem(primary.id, color)}
           onRotate={() => primary && rotateItem(primary.id)}
-          onNotes={(notes) => primary && saveNotes(primary.id, notes)}
-          onKeywords={(keywords) => primary && saveKeywords(primary.id, keywords)}
+          onNotes={(id, notes) => saveNotes(id, notes)}
+          onKeywords={(id, keywords) => saveKeywords(id, keywords)}
           onCopyPath={() => primary && copyItemPath(primary)}
           otherCopies={primaryCopies}
           onRevealCopy={revealCopy}
@@ -2033,10 +2207,12 @@ export function Workspace() {
       {selectedIds.length > 0 && !lightboxId ? (
         <SelectionBar
           count={selectedIds.length}
-          canDelete={desktopBridgeAvailable() && items.some((item) => selectedIds.includes(item.id) && item.sourcePath)}
+          canDelete={desktopBridgeAvailable() && items.some((item) => selectedSet.has(item.id) && item.sourcePath)}
+          albums={albums}
+          onAddToAlbum={desktop ? (albumId) => void handleAddToAlbum(albumId) : undefined}
           onRotate={() => selectedIds.forEach((id) => rotateItem(id))}
           onExport={() => void exportCopies()}
-          canEdit={items.some((item) => selectedIds.includes(item.id) && item.originalOnline)}
+          canEdit={items.some((item) => selectedSet.has(item.id) && item.originalOnline)}
           onBatchEdit={openBatchEdit}
           onAutoGrade={() => void autoGradeSelection()}
           onSimilar={() => {
@@ -2159,7 +2335,7 @@ export function Workspace() {
         <Modal title="Delete from disk" onClose={() => setConfirmDelete(false)}>
           <p className="text-sm text-mute">
             Permanently delete{" "}
-            {items.filter((item) => selectedIds.includes(item.id) && item.sourcePath).length} files from disk? Shelf
+            {items.filter((item) => selectedSet.has(item.id) && item.sourcePath).length} files from disk? Shelf
             drops those catalog rows too. The originals cannot be restored.
           </p>
           <div className="mt-4 flex justify-end gap-2">
@@ -2239,7 +2415,8 @@ export function Workspace() {
           onSimilar={() => void showSimilar(lightboxItem)}
           comparePrevious={comparePrevious}
           onToggleCompare={() => setComparePrevious((current) => !current)}
-          strip={burstStrip(lightboxPool, lightboxItem)}
+          strip={lightboxStrip}
+          suspended={developOpen}
           onMarkIn={(ms) => void saveMarks(lightboxItem, ms, lightboxItem.markOutMs ?? null)}
           onMarkOut={(ms) => void saveMarks(lightboxItem, lightboxItem.markInMs ?? null, ms)}
           onDownload={lightboxItem.originalOnline ? () => void downloadToComputer(lightboxItem.id) : undefined}
@@ -2249,7 +2426,7 @@ export function Workspace() {
         <DevelopStudio
           item={lightboxItem}
           settings={lightboxItem.develop}
-          peers={batchDevelop ? items.filter((item) => selectedIds.includes(item.id) && item.originalOnline) : []}
+          peers={batchDevelop ? items.filter((item) => selectedSet.has(item.id) && item.originalOnline) : []}
           onPick={(id) => {
             lightboxIdRef.current = id;
             setLightboxId(id);
@@ -2258,6 +2435,7 @@ export function Workspace() {
           onChange={(next) => saveDevelop(lightboxItem.id, next)}
           onAutoEach={() => void autoGradeSelection()}
           onClose={() => {
+            flushDevelopWrites();
             setDevelopOpen(false);
             setBatchDevelop(false);
           }}

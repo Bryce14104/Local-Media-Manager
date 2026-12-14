@@ -136,6 +136,7 @@ export function MediaMap({
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
       if (event.key !== "Escape") return;
+      if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
       setPreview(null);
       setRubber(null);
       if (selectingCache) onCancelCache?.();
@@ -167,7 +168,7 @@ export function MediaMap({
     if (!opened.current) {
       opened.current = true;
       fitted.current = ids;
-      setView(fitAustralia(size));
+      setView(located.length > 0 ? fitItems(located, size) : fitAustralia(size));
       return;
     }
     if (fitted.current === ids) return;
@@ -271,13 +272,23 @@ export function MediaMap({
       event.currentTarget.releasePointerCapture(event.pointerId);
     }
     if (!current) return;
-    if (!current.moved || !current.box || current.box.w <= 0.2 || current.box.h <= 0.2) {
+    const screenDx = Math.abs(event.clientX - current.startX);
+    const screenDy = Math.abs(event.clientY - current.startY);
+    if (!current.moved || !current.box || screenDx < 12 || screenDy < 12) {
       if (!current.moved) setPreview(null);
       setRubber(null);
       return;
     }
     if (current.mode === "cache") onCacheBounds?.(boundsFromBox(current.box));
     if (current.mode === "region") onRegion(boundsFromBox(current.box));
+    setRubber(null);
+  }
+
+  function onPointerCancel(event: ReactPointerEvent<SVGSVGElement>) {
+    drag.current = null;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
     setRubber(null);
   }
 
@@ -399,6 +410,7 @@ export function MediaMap({
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
+        onPointerCancel={onPointerCancel}
         onDoubleClick={() => zoomBy(1.8)}
       >
         <rect x={-20} y={-20} width={400} height={220} fill="#0f1115" />

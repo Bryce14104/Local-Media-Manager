@@ -7,7 +7,9 @@ export function clampGridZoom(value: number): number {
 
 export function readGridZoom(): number {
   try {
-    return clampGridZoom(Number(localStorage.getItem("shelf-grid-zoom")));
+    const raw = localStorage.getItem("shelf-grid-zoom");
+    if (raw == null || raw.trim() === "") return GRID_ZOOM_DEFAULT;
+    return clampGridZoom(Number(raw));
   } catch {
     return GRID_ZOOM_DEFAULT;
   }

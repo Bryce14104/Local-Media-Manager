@@ -59,14 +59,17 @@ export function DevelopStudio({
   const [exportLabel, setExportLabel] = useState<string | null>(null);
   const [hist, setHist] = useState({ r: new Array(32).fill(0), g: new Array(32).fill(0), b: new Array(32).fill(0) });
   const [workUrl, setWorkUrl] = useState<string | null>(null);
+  const [naturalAspect, setNaturalAspect] = useState<number | null>(null);
   const sources = useMemo(
     () => [...new Set([workUrl, ...developSourceUrls(item)].filter((url): url is string => Boolean(url)))],
     [item.id, item.inspectUrl, item.previewUrl, item.proxyUrl, workUrl],
   );
   const fallbackSrc = sources[0] ?? null;
-  const originalRatio = (item.width && item.height ? item.width / item.height : null) ?? null;
+  const originalRatio = naturalAspect ?? (item.width && item.height ? item.width / item.height : null);
   const aspect = ASPECTS.find((entry) => entry.id === aspectId)?.value ?? null;
-  const cropAspect = aspect === 0 ? originalRatio : aspect;
+  const pixelAspect = aspect === 0 ? originalRatio : aspect;
+  const imageAspect = originalRatio ?? 1;
+  const cropAspect = pixelAspect != null && imageAspect > 0 ? pixelAspect / imageAspect : null;
   const crop = settings.crop ?? { x: 0, y: 0, width: 1, height: 1 };
 
   const paint = useCallback(() => {
@@ -140,6 +143,7 @@ export function DevelopStudio({
   paintRef.current = paint;
 
   useEffect(() => {
+    setWorkUrl(null);
     if (!item.sourcePath || !desktopBridgeAvailable()) return;
     let cancel = false;
     void workingPreview(item.sourcePath)
@@ -165,6 +169,9 @@ export function DevelopStudio({
       .then((image) => {
         if (cancel) return;
         imageRef.current = image;
+        if (image.naturalWidth > 0 && image.naturalHeight > 0) {
+          setNaturalAspect(image.naturalWidth / image.naturalHeight);
+        }
         paintRef.current();
       })
       .catch((error: Error) => {
@@ -179,6 +186,9 @@ export function DevelopStudio({
     paint();
   }, [paint]);
 
+  const runAutoRef = useRef<() => void>(() => undefined);
+  runAutoRef.current = runAuto;
+
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
       const typing = event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement;
@@ -189,7 +199,7 @@ export function DevelopStudio({
       }
       if (event.key === "a" || event.key === "A") {
         event.preventDefault();
-        runAuto();
+        runAutoRef.current();
       }
       if (event.key === "\\") {
         event.preventDefault();
@@ -202,7 +212,7 @@ export function DevelopStudio({
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose, settings.crop, settings.straighten]);
+  }, [onClose]);
 
   function patch(partial: Partial<DevelopSettings>) {
     onChange({ ...settings, ...partial });
@@ -215,34 +225,81 @@ export function DevelopStudio({
   }
 
   async function exportCopy() {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const blob: Blob | null = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.92));
-    if (!blob) {
-      setExportLabel("Could not write a JPEG from this preview.");
+    const image = imageRef.current;
+    if (!image || !image.naturalWidth) {
+      setExportLabel("Frame is still loading.");
       return;
     }
-    const bytes = new Uint8Array(await blob.arrayBuffer());
-    const fallback = item.fileName.replace(/\.[^.]+$/, "") + "-edit.jpg";
-    if (!desktopBridgeAvailable()) {
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = fallback;
-      link.click();
-      URL.revokeObjectURL(url);
-      setExportLabel("Saved a JPEG copy");
-      return;
+    try {
+      const cropRect = settings.crop ?? { x: 0, y: 0, width: 1, height: 1 };
+      const sx = cropRect.x * image.naturalWidth;
+      const sy = cropRect.y * image.naturalHeight;
+      const sw = Math.max(1, cropRect.width * image.naturalWidth);
+      const sh = Math.max(1, cropRect.height * image.naturalHeight);
+      const scale = Math.min(1, 2560 / Math.max(sw, sh));
+      const dw = Math.max(1, Math.round(sw * scale));
+      const dh = Math.max(1, Math.round(sh * scale));
+      const work = document.createElement("canvas");
+      work.width = dw;
+      work.height = dh;
+      const wctx = work.getContext("2d", { willReadFrequently: true });
+      if (!wctx) {
+        setExportLabel("Could not draw this frame.");
+        return;
+      }
+      wctx.drawImage(image, sx, sy, sw, sh, 0, 0, dw, dh);
+      const frame = wctx.getImageData(0, 0, dw, dh);
+      applyDevelop(frame, { ...settings, crop: null, straighten: 0 });
+      wctx.putImageData(frame, 0, 0);
+
+      const quarterTurns = ((((item.rotation ?? 0) % 360) + 360) % 360) / 90;
+      const swapAxes = quarterTurns === 1 || quarterTurns === 3;
+      const out = document.createElement("canvas");
+      out.width = swapAxes ? dh : dw;
+      out.height = swapAxes ? dw : dh;
+      const octx = out.getContext("2d");
+      if (!octx) {
+        setExportLabel("Could not draw this frame.");
+        return;
+      }
+      const angle = (item.rotation ?? 0) + (settings.straighten ?? 0);
+      if (angle !== 0) {
+        octx.translate(out.width / 2, out.height / 2);
+        octx.rotate((angle * Math.PI) / 180);
+        octx.drawImage(work, -dw / 2, -dh / 2);
+      } else {
+        octx.drawImage(work, 0, 0);
+      }
+
+      const blob: Blob | null = await new Promise((resolve) => out.toBlob(resolve, "image/jpeg", 0.92));
+      if (!blob) {
+        setExportLabel("Could not write a JPEG from this preview.");
+        return;
+      }
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      const fallback = item.fileName.replace(/\.[^.]+$/, "") + "-edit.jpg";
+      if (!desktopBridgeAvailable()) {
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = fallback;
+        link.click();
+        URL.revokeObjectURL(url);
+        setExportLabel("Saved a JPEG copy");
+        return;
+      }
+      const { save } = await import("@tauri-apps/plugin-dialog");
+      const destination = await save({
+        title: "Save edited JPEG",
+        defaultPath: fallback,
+        filters: [{ name: "JPEG", extensions: ["jpg", "jpeg"] }],
+      });
+      if (!destination) return;
+      await writeBytes(destination, Array.from(bytes));
+      setExportLabel(`Wrote ${destination}`);
+    } catch (error) {
+      setExportLabel(error instanceof Error ? error.message : String(error));
     }
-    const { save } = await import("@tauri-apps/plugin-dialog");
-    const destination = await save({
-      title: "Save edited JPEG",
-      defaultPath: fallback,
-      filters: [{ name: "JPEG", extensions: ["jpg", "jpeg"] }],
-    });
-    if (!destination) return;
-    await writeBytes(destination, Array.from(bytes));
-    setExportLabel(`Wrote ${destination}`);
   }
 
   const groups = useMemo(() => sliderGroups(settings, patch), [settings]);
@@ -351,7 +408,7 @@ export function DevelopStudio({
                     onClick={() => {
                       setAspectId(entry.id);
                       const ratio = entry.value === 0 ? originalRatio : entry.value;
-                      if (ratio) patch({ crop: cropToAspect(crop, ratio) });
+                      if (ratio && imageAspect > 0) patch({ crop: cropToAspect(crop, ratio / imageAspect) });
                     }}
                   />
                 ))}

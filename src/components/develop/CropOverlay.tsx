@@ -1,4 +1,4 @@
-import { useRef, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useRef, type PointerEvent as ReactPointerEvent } from "react";
 import { sanitizeCrop, type CropRect } from "../../studio/develop";
 
 type Handle = "n" | "s" | "e" | "w" | "ne" | "nw" | "se" | "sw" | "move";
@@ -14,10 +14,19 @@ export function CropOverlay({
 }) {
   const cropRef = useRef(crop);
   cropRef.current = crop;
+  const cleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      cleanupRef.current?.();
+      cleanupRef.current = null;
+    };
+  }, []);
 
   function begin(handle: Handle, event: ReactPointerEvent<HTMLElement>) {
     event.preventDefault();
     event.stopPropagation();
+    cleanupRef.current?.();
     const host = event.currentTarget.closest("[data-crop-stage]") as HTMLElement | null;
     if (!host) return;
     const stage = host;
@@ -26,6 +35,7 @@ export function CropOverlay({
 
     function onMove(next: PointerEvent) {
       const rect = stage.getBoundingClientRect();
+      if (rect.width < 1 || rect.height < 1) return;
       const dx = (next.clientX - origin.x) / rect.width;
       const dy = (next.clientY - origin.y) / rect.height;
       onChange(resizeCrop(origin.crop, handle, dx, dy, aspect));
@@ -33,9 +43,13 @@ export function CropOverlay({
     function onUp() {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      if (cleanupRef.current === onUp) cleanupRef.current = null;
     }
+    cleanupRef.current = onUp;
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
   }
 
   const handles: Handle[] = ["nw", "n", "ne", "e", "se", "s", "sw", "w"];

@@ -235,55 +235,6 @@ function formatForKind(kind: "image" | "video" | "raw"): MediaFormat {
   return "jpg";
 }
 
-export function inventItems(folder: string, format: MediaFormat): StudioItem[] {
-  const stamp = Date.now();
-  const captured = new Date().toISOString().slice(0, 19);
-  const names =
-    format === "raw"
-      ? ["FRAME_001.ARW", "FRAME_002.ARW", "FRAME_003.ARW"]
-      : format === "jpg"
-        ? ["FRAME_001.JPG", "FRAME_002.JPG", "FRAME_003.JPG"]
-        : ["CLIP_001.MP4", "CLIP_002.MOV", "CLIP_003.MP4"];
-
-  return names.map((fileName, index) => {
-    const id = `added-${stamp}-${index}`;
-    return {
-      id,
-      fileName,
-      folder: folder.trim() || "Inbox",
-      capturedAt: captured,
-      camera: "Unknown camera",
-      lens: format === "video" ? "Unknown lens" : "35mm",
-      rating: null,
-      flag: "unflagged",
-      format,
-      fileSize: format === "video" ? 220_000_000 + index * 12_000_000 : 18_000_000 + index * 1_400_000,
-      iso: format === "video" ? null : 200,
-      shutter: format === "video" ? null : "1/250",
-      aperture: format === "video" ? null : "f/2.8",
-      focalLength: format === "video" ? null : "35mm",
-      width: format === "video" ? 3840 : 6000,
-      height: format === "video" ? 2160 : 4000,
-      hash: fakeHash(id),
-      histogram: histogram(id),
-      sourcePath: null,
-      geotagged: false,
-      subjects: [],
-      colorLabel: null,
-      rotation: 0,
-      notes: "",
-      keywords: [],
-      indexedAt: Math.floor(stamp / 1000),
-      develop: { ...NEUTRAL_DEVELOP },
-      originalOnline: true,
-      plugHint: null,
-      volumeId: null,
-      volumeLabel: null,
-      ...coordinatesFor(folder.trim() || "Inbox", id),
-    };
-  });
-}
-
 export function frameBackground(seed: string): string {
   let hash = 2166136261;
   for (const char of seed) {
@@ -296,20 +247,23 @@ export function frameBackground(seed: string): string {
 }
 
 export function sortItems(items: StudioItem[], key: SortKey): StudioItem[] {
-  const copy = items.slice();
-  copy.sort((left, right) => {
-    switch (key) {
-      case "name":
-        return left.fileName.localeCompare(right.fileName);
-      case "size":
-        return right.fileSize - left.fileSize;
-      case "camera":
-        return left.camera.localeCompare(right.camera) || captureMillis(right.capturedAt) - captureMillis(left.capturedAt);
-      default:
-        return captureMillis(right.capturedAt) - captureMillis(left.capturedAt) || left.fileName.localeCompare(right.fileName);
-    }
-  });
-  return copy;
+  if (key === "name") {
+    return items.slice().sort((left, right) => left.fileName.localeCompare(right.fileName));
+  }
+  if (key === "size") {
+    return items.slice().sort((left, right) => right.fileSize - left.fileSize);
+  }
+  const decorated = items.map((item) => ({ item, ms: captureMillis(item.capturedAt) }));
+  if (key === "camera") {
+    decorated.sort(
+      (left, right) => left.item.camera.localeCompare(right.item.camera) || right.ms - left.ms,
+    );
+  } else {
+    decorated.sort(
+      (left, right) => right.ms - left.ms || left.item.fileName.localeCompare(right.item.fileName),
+    );
+  }
+  return decorated.map((entry) => entry.item);
 }
 
 export function duplicateIds(items: StudioItem[]): string[] {

@@ -78,37 +78,49 @@ function buckets(
   keyOfOrKind: ((item: StudioItem) => string) | LibraryBucket["kind"],
   kind?: LibraryBucket["kind"],
 ): LibraryBucket[] {
-  const grouped = new Map<string, StudioItem[]>();
+  const grouped = new Map<string, { items: StudioItem[]; seen: Set<string> }>();
   if (typeof keyOfOrKind === "function") {
     for (const item of source as StudioItem[]) {
       const key = keyOfOrKind(item).trim();
       if (!key) continue;
-      const list = grouped.get(key) ?? [];
-      if (!list.some((entry) => entry.id === item.id)) list.push(item);
-      grouped.set(key, list);
+      let bucket = grouped.get(key);
+      if (!bucket) {
+        bucket = { items: [], seen: new Set() };
+        grouped.set(key, bucket);
+      }
+      if (!bucket.seen.has(item.id)) {
+        bucket.seen.add(item.id);
+        bucket.items.push(item);
+      }
     }
   } else {
     for (const pair of source as { key: string; item: StudioItem }[]) {
       const key = pair.key.trim();
       if (!key) continue;
-      const list = grouped.get(key) ?? [];
-      if (!list.some((entry) => entry.id === pair.item.id)) list.push(pair.item);
-      grouped.set(key, list);
+      let bucket = grouped.get(key);
+      if (!bucket) {
+        bucket = { items: [], seen: new Set() };
+        grouped.set(key, bucket);
+      }
+      if (!bucket.seen.has(pair.item.id)) {
+        bucket.seen.add(pair.item.id);
+        bucket.items.push(pair.item);
+      }
     }
     kind = keyOfOrKind;
   }
   const resolvedKind = kind ?? "folder";
   return [...grouped.entries()]
-    .filter(([, members]) => members.length > 0)
-    .sort((left, right) => right[1].length - left[1].length || left[0].localeCompare(right[0]))
+    .filter(([, bucket]) => bucket.items.length > 0)
+    .sort((left, right) => right[1].items.length - left[1].items.length || left[0].localeCompare(right[0]))
     .slice(0, resolvedKind === "scene" ? 24 : 48)
-    .map(([key, members]) => ({
+    .map(([key, bucket]) => ({
       id: `${resolvedKind}:${key}`,
       kind: resolvedKind,
       label: resolvedKind === "month" ? monthLabel(key) : titleCase(key),
-      summary: frameSummary(members.length),
+      summary: frameSummary(bucket.items.length),
       raw: key,
-      items: members,
+      items: bucket.items,
     }));
 }
 
@@ -152,17 +164,23 @@ function conceptsFromIndex(items: StudioItem[], index: ConceptIndex): PresentedC
 }
 
 function chipsFromCaptions(index: ConceptIndex, byMedia: Map<number, StudioItem>): CaptionChip[] {
-  const grouped = new Map<string, { items: StudioItem[]; captions: Map<string, number> }>();
+  const grouped = new Map<string, { items: StudioItem[]; seen: Set<string>; captions: Map<string, number> }>();
   for (const row of index.captions) {
     const tag = row.tag.trim().toLowerCase();
     if (!tag) continue;
     const item = byMedia.get(row.mediaId);
     if (!item) continue;
-    const entry = grouped.get(tag) ?? { items: [] as StudioItem[], captions: new Map<string, number>() };
-    if (!entry.items.some((current) => current.id === item.id)) entry.items.push(item);
+    let entry = grouped.get(tag);
+    if (!entry) {
+      entry = { items: [], seen: new Set(), captions: new Map() };
+      grouped.set(tag, entry);
+    }
+    if (!entry.seen.has(item.id)) {
+      entry.seen.add(item.id);
+      entry.items.push(item);
+    }
     const sentence = row.caption?.trim();
     if (sentence) entry.captions.set(sentence, (entry.captions.get(sentence) ?? 0) + 1);
-    grouped.set(tag, entry);
   }
   return [...grouped.entries()]
     .map(([tag, entry]) => ({
@@ -222,16 +240,22 @@ function burstGroups(items: StudioItem[]): InsightGroup[] {
 }
 
 function captionChips(items: StudioItem[]): CaptionChip[] {
-  const grouped = new Map<string, { items: StudioItem[]; captions: Map<string, number> }>();
+  const grouped = new Map<string, { items: StudioItem[]; seen: Set<string>; captions: Map<string, number> }>();
   for (const item of items) {
     const tags = uniqueTags(item);
     if (tags.length === 0) continue;
     const sentence = captionSentence(tags);
     for (const tag of tags) {
-      const entry = grouped.get(tag) ?? { items: [] as StudioItem[], captions: new Map<string, number>() };
-      if (!entry.items.some((current) => current.id === item.id)) entry.items.push(item);
+      let entry = grouped.get(tag);
+      if (!entry) {
+        entry = { items: [], seen: new Set(), captions: new Map() };
+        grouped.set(tag, entry);
+      }
+      if (!entry.seen.has(item.id)) {
+        entry.seen.add(item.id);
+        entry.items.push(item);
+      }
       entry.captions.set(sentence, (entry.captions.get(sentence) ?? 0) + 1);
-      grouped.set(tag, entry);
     }
   }
   return [...grouped.entries()]

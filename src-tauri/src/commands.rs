@@ -15,21 +15,14 @@ static CATALOG_JOB: Mutex<()> = Mutex::new(());
 pub async fn ai_search(
     query: String,
     state: State<'_, Library>,
-    app: AppHandle,
 ) -> Result<Vec<crate::models::AiSearchHit>, String> {
     let query = query.trim().to_string();
     if query.is_empty() {
         return Ok(Vec::new());
     }
     let library = Library::clone(&*state);
-    let progress_app = app.clone();
     async_runtime::spawn_blocking(move || {
-        eprintln!("shelf search: embedding search {query:?} — scoring every indexed image");
-        if let Err(error) = services::recognize_library(&library, |done, total, label| {
-            emit_progress(&progress_app, "vision", done, total, label);
-        }) {
-            eprintln!("shelf search: visual pass failed before scoring: {error}");
-        }
+        eprintln!("shelf search: embedding search {query:?} — scoring indexed embeddings");
         services::search_embeddings(&library, &query).map_err(|err| err.to_string())
     })
     .await
@@ -60,9 +53,7 @@ pub fn list_media(state: State<'_, Library>) -> Result<Vec<MediaRecord>, String>
     let mut media = state.list_media().map_err(|err| err.to_string())?;
     services::sync_volumes(&state);
     services::hydrate_origins(&state, &mut media);
-    for record in &mut media {
-        services::attach_sidecars(record);
-    }
+    services::attach_sidecars_batch(&mut media);
     Ok(media)
 }
 
@@ -220,11 +211,22 @@ fn probe_pending_videos(library: &Library) {
         return;
     };
     for record in media {
+        if services::canceled() {
+            break;
+        }
+        services::wait_if_paused();
+        if services::canceled() {
+            break;
+        }
         if record.media_kind != MediaKind::Video || record.video.is_some() {
             continue;
         }
         let _ = services::fill_video_meta(library, &record.file_path);
     }
+}
+
+fn wait_for_catalog() {
+    let _guard = CATALOG_JOB.lock().unwrap_or_else(|err| err.into_inner());
 }
 
 fn emit_progress(app: &AppHandle, phase: &str, done: usize, total: usize, label: &str) {
@@ -291,10 +293,13 @@ pub fn set_rating(
 
 /// Raw bytes for the webview. Linux WebKit will not play MP4 from a custom protocol.
 #[tauri::command]
-pub fn read_media(path: String) -> Result<Response, String> {
+pub fn read_media(path: String, state: State<'_, Library>) -> Result<Response, String> {
     let file = Path::new(&path);
     if !file.is_file() {
         return Err(format!("missing file {path}"));
+    }
+    if !state.is_allowed_media_path(file) {
+        return Err(format!("path is not part of the active library: {path}"));
     }
     let bytes = std::fs::read(file).map_err(|err| err.to_string())?;
     Ok(Response::new(bytes))
@@ -386,6 +391,21 @@ pub fn copy_originals(
 }
 
 #[tauri::command]
+pub async fn copy_new_from_root(
+    root: String,
+    destination: String,
+    state: State<'_, Library>,
+) -> Result<usize, String> {
+    let library = Library::clone(&*state);
+    async_runtime::spawn_blocking(move || {
+        services::copy_new_from_root(&library, Path::new(&root), Path::new(&destination))
+            .map_err(|err| err.to_string())
+    })
+    .await
+    .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
 pub fn export_media(
     paths: Vec<String>,
     destination: String,
@@ -465,7 +485,11 @@ pub fn export_travel_library(
 #[tauri::command]
 pub fn open_library(path: String, state: State<'_, Library>, app: AppHandle) -> Result<LibrarySummary, String> {
     let file = PathBuf::from(path.trim());
+    if !file.is_file() {
+        return Err(format!("No Shelf library file found at {}", file.display()));
+    }
     services::request_cancel();
+    wait_for_catalog();
     services::wait_for_backup();
     state.reopen(&file).map_err(|err| err.to_string())?;
     persist_active_library(&app, &file);
@@ -477,6 +501,7 @@ pub fn open_library(path: String, state: State<'_, Library>, app: AppHandle) -> 
 pub fn new_library(destination: String, state: State<'_, Library>, app: AppHandle) -> Result<LibrarySummary, String> {
     let dest = PathBuf::from(destination.trim());
     services::request_cancel();
+    wait_for_catalog();
     services::wait_for_backup();
     if dest.is_dir() {
         let sqlite = dest.join("library.sqlite");
@@ -526,11 +551,7 @@ pub fn export_subclip(path: String, destination: String, state: State<'_, Librar
 
 #[tauri::command]
 pub fn rebuild_previews(state: State<'_, Library>, app: AppHandle) -> Result<(), String> {
-    if let Ok(media) = state.list_media() {
-        for record in media {
-            let _ = state.clear_thumbnail(&record.file_path);
-        }
-    }
+    let _ = state.clear_all_thumbnails();
     spawn_catalog_jobs_with(Library::clone(&*state), app, true);
     Ok(())
 }
@@ -543,6 +564,21 @@ pub fn ffmpeg_status() -> bool {
 #[tauri::command]
 pub fn write_bytes(path: String, bytes: Vec<u8>) -> Result<(), String> {
     let file = Path::new(&path);
+    if !file.is_absolute()
+        || file
+            .components()
+            .any(|component| matches!(component, std::path::Component::ParentDir))
+    {
+        return Err("Export path must be an absolute path without '..'.".into());
+    }
+    let ext = file
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if !matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "tif" | "tiff") {
+        return Err(format!("Unsupported export file type: .{ext}"));
+    }
     if let Some(parent) = file.parent()
         && !parent.as_os_str().is_empty()
     {
