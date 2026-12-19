@@ -482,7 +482,10 @@ function LicencePanel({
         </PrefCard>
       ) : (
         <>
-          <PrefCard title="Get a licence key" hint="Buy on the Shelf site — Polar emails your key straight away.">
+          <PrefCard
+            title="Get a licence key"
+            hint="Buy on the Shelf site. Polar shows your key in the order email — click “Access purchase” — and in your Polar customer portal."
+          >
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"
@@ -501,7 +504,10 @@ function LicencePanel({
             </div>
           </PrefCard>
 
-          <PrefCard title="Enter a licence key" hint="Already bought? Paste the key Polar emailed you.">
+          <PrefCard
+            title="Enter a licence key"
+            hint="Already bought? Open your Polar order email, click “Access purchase”, then copy the licence key and paste it here."
+          >
             <div className="flex gap-2">
               <input
                 value={key}
@@ -509,7 +515,7 @@ function LicencePanel({
                 onKeyDown={(event) => {
                   if (event.key === "Enter") void activate();
                 }}
-                placeholder="SHELF-XXXX-XXXX-XXXX"
+                placeholder="Paste your licence key"
                 spellCheck={false}
                 autoComplete="off"
                 className="min-w-0 flex-1 rounded-lg border border-line bg-studio px-3 py-2 text-sm outline-none focus:border-teal"

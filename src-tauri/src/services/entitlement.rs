@@ -233,6 +233,27 @@ fn is_granted(status: &str) -> bool {
     status.eq_ignore_ascii_case("granted")
 }
 
+/// Licence-key status from either API shape: Polar's `activate` nests the key
+/// under `license_key`, while `validate` returns it at the top level.
+fn key_status(value: &serde_json::Value) -> String {
+    value
+        .get("status")
+        .or_else(|| value.get("license_key").and_then(|key| key.get("status")))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string()
+}
+
+/// Seats used: newer responses expose `usage`; older ones list `activations`.
+fn activations_used(value: &serde_json::Value) -> Option<i64> {
+    value.get("usage").and_then(|v| v.as_i64()).or_else(|| {
+        value
+            .get("activations")
+            .and_then(|v| v.as_array())
+            .map(|rows| rows.len() as i64)
+    })
+}
+
 /// Current entitlement. Never fails: on a storage error it falls back to trial defaults.
 pub fn entitlement(library: &Library) -> Entitlement {
     let now = now_unix();
@@ -323,28 +344,23 @@ pub fn license_activate(library: &Library, key: &str) -> Result<Entitlement, Str
         "label": label,
     });
 
-    // Prefer activation (reserves a device seat). Only fall back to plain
-    // validation when Polar explicitly reports the benefit has no activation
-    // limit — never on seat-exhaustion 403 errors.
-    let (value, activation_id) = match post_json(POLAR_ACTIVATE, &activate_body) {
-        Ok(value) => {
-            let id = value.get("id").and_then(|v| v.as_str()).map(|s| s.to_string());
-            (value, id)
-        }
-        Err(error) if allows_unactivated_fallback(&error) => {
-            let validate_body = serde_json::json!({ "key": key, "organization_id": POLAR_ORG_ID });
-            let value = post_json(POLAR_VALIDATE, &validate_body)
-                .map_err(|_| friendly_activation_error(&error))?;
-            (value, None)
-        }
+    // Reserve a device seat. Polar returns an *activation* object whose licence
+    // key is nested under `license_key`, so the status is not read from here.
+    // Only fall back to plain validation when Polar explicitly reports the
+    // benefit has no activation limit — never on seat-exhaustion 403 errors.
+    let activation_id = match post_json(POLAR_ACTIVATE, &activate_body) {
+        Ok(value) => value.get("id").and_then(|v| v.as_str()).map(|s| s.to_string()),
+        Err(error) if allows_unactivated_fallback(&error) => None,
         Err(error) => return Err(friendly_activation_error(&error)),
     };
 
-    let status = value
-        .get("status")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
+    // Read the authoritative licence-key object (top-level status and seat
+    // counts) so a successful activation is never mistaken for an invalid key.
+    let validate_body = serde_json::json!({ "key": key, "organization_id": POLAR_ORG_ID });
+    let value =
+        post_json(POLAR_VALIDATE, &validate_body).map_err(|error| friendly_activation_error(&error))?;
+
+    let status = key_status(&value);
     if !is_granted(&status) {
         return Err(format!(
             "That key is {}. Check the key and try again, or contact support.",
@@ -365,10 +381,7 @@ pub fn license_activate(library: &Library, key: &str) -> Result<Entitlement, Str
 
     let mut ent = entitlement(library);
     ent.activations_limit = value.get("limit_activations").and_then(|v| v.as_i64());
-    ent.activations_used = value
-        .get("activations")
-        .and_then(|v| v.as_array())
-        .map(|rows| rows.len() as i64);
+    ent.activations_used = activations_used(&value);
     Ok(ent)
 }
 
@@ -397,19 +410,12 @@ pub fn license_validate(library: &Library) -> Result<Entitlement, String> {
 
     match post_json(POLAR_VALIDATE, &body) {
         Ok(value) => {
-            let status = value
-                .get("status")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
+            let status = key_status(&value);
             let _ = kv_set(library, K_STATUS, if is_granted(&status) { "granted" } else { &status });
             let _ = kv_set(library, K_LAST_VALIDATED, &now_unix().to_string());
             let mut ent = entitlement(library);
             ent.activations_limit = value.get("limit_activations").and_then(|v| v.as_i64());
-            ent.activations_used = value
-                .get("activations")
-                .and_then(|v| v.as_array())
-                .map(|rows| rows.len() as i64);
+            ent.activations_used = activations_used(&value);
             Ok(ent)
         }
         Err(_) => {
@@ -447,4 +453,32 @@ pub fn license_deactivate(library: &Library) -> Result<Entitlement, String> {
     kv_clear(library, K_STATUS);
     kv_clear(library, K_LAST_VALIDATED);
     Ok(entitlement(library))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn key_status_reads_flat_and_nested_shapes() {
+        let flat = serde_json::json!({ "status": "granted" });
+        assert_eq!(key_status(&flat), "granted");
+        // Polar's `activate` nests the licence key under `license_key`.
+        let nested = serde_json::json!({ "id": "act-1", "label": "Shelf on Mac", "license_key": { "status": "granted" } });
+        assert_eq!(key_status(&nested), "granted");
+        // A bare activation object has no status anywhere.
+        let missing = serde_json::json!({ "id": "act-1", "label": "Shelf on Mac" });
+        assert_eq!(key_status(&missing), "");
+        assert!(!is_granted(&key_status(&missing)));
+    }
+
+    #[test]
+    fn activations_used_reads_usage_or_array() {
+        assert_eq!(activations_used(&serde_json::json!({ "usage": 1 })), Some(1));
+        assert_eq!(
+            activations_used(&serde_json::json!({ "activations": [1, 2, 3] })),
+            Some(3)
+        );
+        assert_eq!(activations_used(&serde_json::json!({})), None);
+    }
 }
