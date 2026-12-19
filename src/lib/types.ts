@@ -184,6 +184,15 @@ export type Settings = {
   preview_max_edge: number;
   preview_jpeg_quality: number;
   vision_threads: number | null;
+  vision_model: string;
+};
+
+export type VisionModelInfo = {
+  id: string;
+  label: string;
+  dim: number;
+  downloadMb: number;
+  active: boolean;
 };
 
 export type BackupRule = {

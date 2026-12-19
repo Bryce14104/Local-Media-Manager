@@ -1161,10 +1161,10 @@ impl Library {
         Ok((removed, failed))
     }
 
-    pub fn pending_vision(&self) -> Result<Vec<VisionTarget>, DbError> {
+    pub fn pending_vision(&self, dim: usize) -> Result<Vec<VisionTarget>, DbError> {
         let conn = self.lock()?;
         let db_dir = conn.path.parent().unwrap_or_else(|| Path::new(".")).to_path_buf();
-        let expected = i64::try_from(crate::models::VISUAL_EMBEDDING_FLOATS * 4).unwrap_or(0);
+        let expected = i64::try_from(dim * 4).unwrap_or(0);
         let mut stmt = conn.prepare(
             "SELECT media_files.id, media_files.file_path, media_files.thumbnail_path,
                     media_files.media_kind, media_files.exif_json
@@ -1238,6 +1238,13 @@ impl Library {
             Ok((id, path, blob_to_embedding(&blob)))
         })?;
         rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
+    }
+
+    /// Drop every stored visual embedding. Used when the vision model changes,
+    /// since vectors from different models are not comparable.
+    pub fn clear_embeddings(&self) -> Result<usize, DbError> {
+        let conn = self.lock()?;
+        Ok(conn.execute("DELETE FROM media_embeddings", [])?)
     }
 
     #[cfg(test)]

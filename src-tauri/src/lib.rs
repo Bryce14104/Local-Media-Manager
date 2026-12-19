@@ -84,6 +84,9 @@ pub fn run() {
             // Load them in the background so the window opens immediately.
             services::set_models_dir(cache);
             services::apply_settings(&services::load_settings(&library));
+            // Different model since the stored vectors => drop them so the
+            // catalog job re-embeds with the active model.
+            let _ = services::sync_model_signature(&library);
             std::thread::spawn(move || {
                 if let Err(error) = services::warm_vision() {
                     eprintln!("shelf index: vision unavailable: {error}");
@@ -154,6 +157,8 @@ pub fn run() {
             commands::check_for_update,
             commands::get_settings,
             commands::set_settings,
+            commands::list_vision_models,
+            commands::set_vision_model,
             commands::backup_status,
             commands::set_backup_destination,
             commands::save_backup_rule,

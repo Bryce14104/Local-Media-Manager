@@ -19,6 +19,7 @@ pub mod volumes;
 
 pub use catalog_control::{begin_job, canceled, request_cancel, set_paused, wait_if_paused};
 pub use clip::set_models_dir;
+pub use clip::{BEST_MODEL, FAST_MODEL};
 pub use library_ops::{
     clone_virtual, copy_new_from_root, download_originals, eject_volume, export_subclip, export_travel_library,
     fill_video_meta, library_health, preview_import, relink_folder, write_xmp, working_preview, DownloadReport,
@@ -27,7 +28,7 @@ pub use library_ops::{
 pub use thumbs::{
     attach_sidecars, attach_sidecars_batch, extract_largest_jpeg, ffmpeg_available, generate_previews,
 };
-pub use vision::{recognize_library, search_embeddings, similar_to, warm_vision};
+pub use vision::{recognize_library, search_embeddings, similar_to, sync_model_signature, warm_vision};
 pub use cull::score_library as score_cull;
 pub use entitlement::{
     entitlement, license_activate, license_deactivate, license_validate, set_entitlement_dir, Entitlement,

@@ -25,7 +25,6 @@ use super::vocab::{
 };
 
 const _: () = assert!(CONCEPTS.len() == crate::models::VISUAL_CONCEPTS);
-const _: () = assert!(crate::models::VISUAL_EMBEDDING_FLOATS == crate::models::CLIP_DIM);
 
 /// Adaptive search cut: keep hits within this margin of the best visual score,
 /// so a strong query is never silently empty and a weak one stays clean.
@@ -56,20 +55,23 @@ pub enum VisionError {
 
 pub fn warm_vision() -> Result<(), VisionError> {
     let threads = worker_threads();
+    let spec = super::clip::active_model();
     let started = std::time::Instant::now();
     Engine::load(threads)?;
     eprintln!(
-        "shelf index: SigLIP-base ready in {} ms",
+        "shelf index: vision model {} ready in {} ms",
+        spec.label,
         started.elapsed().as_millis()
     );
-    let blank = RgbImage::new(224, 224);
+    let side = spec.image_size;
+    let blank = RgbImage::new(side, side);
     let started = std::time::Instant::now();
     let embedding = clip_engine(|clip| clip.encode_image(&blank))?;
-    if embedding.len() != crate::models::CLIP_DIM {
+    if embedding.len() != spec.dim {
         eprintln!(
-            "shelf index: CRITICAL CLIP returned {} floats, expected {}",
+            "shelf index: CRITICAL vision model returned {} floats, expected {}",
             embedding.len(),
-            crate::models::CLIP_DIM
+            spec.dim
         );
         return Err(VisionError::BadOutput(embedding.len()));
     }
@@ -119,11 +121,25 @@ struct PreparedFrame {
     embedding: Vec<f32>,
 }
 
+/// Clear stored embeddings when the active vision model changes. Vectors from
+/// different models are not comparable, so everything must be re-embedded.
+/// Returns true when a re-index is due.
+pub fn sync_model_signature(library: &Library) -> Result<bool, VisionError> {
+    let signature = super::clip::active_model().signature;
+    let stored = library.state_get("vision_signature").ok().flatten();
+    if stored.as_deref() == Some(signature) {
+        return Ok(false);
+    }
+    library.clear_embeddings()?;
+    library.state_set("vision_signature", signature)?;
+    Ok(true)
+}
+
 pub fn recognize_library<F>(library: &Library, mut progress: F) -> Result<(), VisionError>
 where
     F: FnMut(usize, usize, &str),
 {
-    let pending = match library.pending_vision() {
+    let pending = match library.pending_vision(super::clip::active_model().dim) {
         Ok(rows) => rows,
         Err(error) => {
             eprintln!("shelf index: could not read the vision queue: {error}");
@@ -247,14 +263,15 @@ pub fn search_embeddings(library: &Library, query: &str) -> Result<Vec<AiSearchH
     }
 
     let rows = library.visual_embeddings()?;
+    let dim = super::clip::active_model().dim;
     let mut scored: Vec<(i64, String, f32, f32)> = Vec::with_capacity(rows.len());
     for (media_id, path, embedding) in &rows {
-        if embedding.len() != crate::models::VISUAL_EMBEDDING_FLOATS {
+        if embedding.len() != dim {
             eprintln!(
                 "shelf search: CRITICAL {} has a {}-float embedding, expected {}",
                 path,
                 embedding.len(),
-                crate::models::VISUAL_EMBEDDING_FLOATS
+                dim
             );
             continue;
         }
@@ -884,7 +901,7 @@ mod tests {
             labels.iter().any(|label| label.label == "beach"),
             "stored labels: {labels:?}"
         );
-        assert!(library.pending_vision().unwrap().is_empty());
+        assert!(library.pending_vision(super::super::clip::active_model().dim).unwrap().is_empty());
     }
 
     #[test]
@@ -892,7 +909,7 @@ mod tests {
         Engine::load(2).expect("models");
         let frame = RgbImage::from_pixel(64, 48, Rgb([20, 40, 80]));
         let embedding = clip_engine(|clip| clip.encode_image(&frame)).expect("clip vision");
-        assert_eq!(embedding.len(), crate::models::CLIP_DIM);
+        assert_eq!(embedding.len(), super::super::clip::active_model().dim);
         let tags = clip_engine(|clip| Ok(clip.tags_for(&embedding))).expect("tags");
         assert!(tags.len() < 32);
     }
@@ -960,7 +977,7 @@ mod tests {
         );
         let stored = library.visual_embeddings().unwrap();
         assert_eq!(stored.len(), 2);
-        assert!(stored.iter().all(|(_, _, vector)| vector.len() == crate::models::VISUAL_EMBEDDING_FLOATS));
+        assert!(stored.iter().all(|(_, _, vector)| vector.len() == super::super::clip::active_model().dim));
         assert!(stored.iter().all(|(_, _, vector)| {
             let norm = vector.iter().map(|value| value * value).sum::<f32>().sqrt();
             (norm - 1.0).abs() < 0.05

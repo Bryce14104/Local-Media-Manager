@@ -21,6 +21,8 @@ pub struct Settings {
     pub preview_jpeg_quality: u8,
     /// ONNX worker threads. `None` = auto (cores - 1, clamped 2–6).
     pub vision_threads: Option<usize>,
+    /// Vision model tier: "fast" (SigLIP-base) or "best" (SigLIP-large).
+    pub vision_model: String,
 }
 
 impl Default for Settings {
@@ -31,6 +33,7 @@ impl Default for Settings {
             preview_max_edge: 1600,
             preview_jpeg_quality: 80,
             vision_threads: None,
+            vision_model: "fast".into(),
         }
     }
 }
@@ -40,6 +43,11 @@ impl Settings {
         self.preview_max_edge = self.preview_max_edge.clamp(720, 2560);
         self.preview_jpeg_quality = self.preview_jpeg_quality.clamp(60, 95);
         self.vision_threads = self.vision_threads.map(|threads| threads.clamp(1, 32));
+        self.vision_model = if self.vision_model.eq_ignore_ascii_case("best") {
+            "best".into()
+        } else {
+            "fast".into()
+        };
         self
     }
 }
@@ -70,4 +78,5 @@ pub fn save(library: &Library, settings: Settings) -> Result<Settings, String> {
 pub fn apply(settings: &Settings) {
     super::thumbs::apply_quality(settings.preview_max_edge, settings.preview_jpeg_quality);
     super::vision::apply_threads(settings.vision_threads);
+    super::clip::set_active_model(super::clip::spec_for(&settings.vision_model));
 }

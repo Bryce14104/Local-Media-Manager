@@ -662,6 +662,48 @@ pub fn set_settings(
     services::save_settings(&state, settings)
 }
 
+/// One selectable on-device vision model, for the Preferences picker.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VisionModelInfo {
+    pub id: String,
+    pub label: String,
+    pub dim: usize,
+    pub download_mb: u32,
+    pub active: bool,
+}
+
+#[tauri::command]
+pub fn list_vision_models(state: State<'_, Library>) -> Vec<VisionModelInfo> {
+    let active = services::load_settings(&state).vision_model;
+    [services::FAST_MODEL, services::BEST_MODEL]
+        .into_iter()
+        .map(|spec| VisionModelInfo {
+            id: spec.id.to_string(),
+            label: spec.label.to_string(),
+            dim: spec.dim,
+            download_mb: spec.download_mb,
+            active: spec.id == active,
+        })
+        .collect()
+}
+
+#[tauri::command]
+pub fn set_vision_model(
+    model: String,
+    state: State<'_, Library>,
+    app: AppHandle,
+) -> Result<services::Settings, String> {
+    let mut settings = services::load_settings(&state);
+    settings.vision_model = model;
+    let saved = services::save_settings(&state, settings)?;
+    // A different model means the old vectors are not comparable: clear them and
+    // re-embed in the background.
+    let _ = services::sync_model_signature(&state);
+    spawn_catalog_jobs(Library::clone(&*state), app);
+    Ok(saved)
+}
+
 #[tauri::command]
 pub fn backup_status(state: State<'_, Library>) -> Result<services::BackupStatus, String> {
     Ok(services::backup_status(&state))

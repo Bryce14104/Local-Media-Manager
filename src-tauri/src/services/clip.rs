@@ -14,24 +14,97 @@ use tokenizers::{PaddingDirection, PaddingParams, PaddingStrategy, Tokenizer, Tr
 use super::vocab::{concept_for_term, correct_term};
 use crate::services::vision::VisionError;
 
-const VISION_MODEL: &str = "siglip-vision.onnx";
-const TEXT_MODEL: &str = "siglip-text.onnx";
-const TOKENIZER_FILE: &str = "siglip-tokenizer.json";
-const CONTEXT: usize = 64;
-const PAD_ID: u32 = 1;
-const CLIP_MEAN: [f32; 3] = [0.5, 0.5, 0.5];
-const CLIP_STD: [f32; 3] = [0.5, 0.5, 0.5];
-const TAG_TEMPERATURE: f32 = 100.0;
+/// A selectable on-device vision model. Both tiers share the SigLIP pipeline
+/// (same ONNX I/O, 64-token text, and 0.5 mean/std), so only the weight files,
+/// image size and embedding width differ.
+pub struct VisionSpec {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub signature: &'static str,
+    pub dim: usize,
+    pub context: usize,
+    pub pad_id: u32,
+    pub image_size: u32,
+    pub mean: [f32; 3],
+    pub std: [f32; 3],
+    pub vision_file: &'static str,
+    pub vision_url: &'static str,
+    pub vision_sha256: &'static str,
+    pub text_file: &'static str,
+    pub text_url: &'static str,
+    pub text_sha256: &'static str,
+    pub tokenizer_file: &'static str,
+    pub tokenizer_url: &'static str,
+    pub tokenizer_sha256: &'static str,
+    pub download_mb: u32,
+}
 
-const VISION_URL: &str =
-    "https://huggingface.co/Xenova/siglip-base-patch16-224/resolve/main/onnx/vision_model_quantized.onnx";
-const VISION_SHA256: &str = "ef14a954f3d57e1806666432bd9785004c1dc27100aa260eee0cb0f10a5de058";
-const TEXT_URL: &str =
-    "https://huggingface.co/Xenova/siglip-base-patch16-224/resolve/main/onnx/text_model_quantized.onnx";
-const TEXT_SHA256: &str = "ad0329b1f35acc66d8953ff2559ce358da8eb0a7011794cf951523d63a4dbce2";
-const TOKENIZER_URL: &str =
-    "https://huggingface.co/Xenova/siglip-base-patch16-224/resolve/main/tokenizer.json";
-const TOKENIZER_SHA256: &str = "4a17c975210be5ab4c36b47d8dae4eefb866dbfb1e676e394aad85dc30a3ae08";
+pub const FAST_MODEL: VisionSpec = VisionSpec {
+    id: "fast",
+    label: "Fast",
+    signature: "siglip-base-patch16-224",
+    dim: 768,
+    context: 64,
+    pad_id: 1,
+    image_size: 224,
+    mean: [0.5, 0.5, 0.5],
+    std: [0.5, 0.5, 0.5],
+    vision_file: "siglip-base-vision.onnx",
+    vision_url: "https://huggingface.co/Xenova/siglip-base-patch16-224/resolve/main/onnx/vision_model_quantized.onnx",
+    vision_sha256: "ef14a954f3d57e1806666432bd9785004c1dc27100aa260eee0cb0f10a5de058",
+    text_file: "siglip-base-text.onnx",
+    text_url: "https://huggingface.co/Xenova/siglip-base-patch16-224/resolve/main/onnx/text_model_quantized.onnx",
+    text_sha256: "ad0329b1f35acc66d8953ff2559ce358da8eb0a7011794cf951523d63a4dbce2",
+    tokenizer_file: "siglip-base-tokenizer.json",
+    tokenizer_url: "https://huggingface.co/Xenova/siglip-base-patch16-224/resolve/main/tokenizer.json",
+    tokenizer_sha256: "4a17c975210be5ab4c36b47d8dae4eefb866dbfb1e676e394aad85dc30a3ae08",
+    download_mb: 210,
+};
+
+pub const BEST_MODEL: VisionSpec = VisionSpec {
+    id: "best",
+    label: "Best",
+    signature: "siglip-large-patch16-256",
+    dim: 1024,
+    context: 64,
+    pad_id: 1,
+    image_size: 256,
+    mean: [0.5, 0.5, 0.5],
+    std: [0.5, 0.5, 0.5],
+    vision_file: "siglip-large-vision.onnx",
+    vision_url: "https://huggingface.co/Xenova/siglip-large-patch16-256/resolve/main/onnx/vision_model_quantized.onnx",
+    vision_sha256: "ee8476f5e7565ab8ee31b6ff7c2f6311582cf08157e91c178b3feb58657d874f",
+    text_file: "siglip-large-text.onnx",
+    text_url: "https://huggingface.co/Xenova/siglip-large-patch16-256/resolve/main/onnx/text_model_quantized.onnx",
+    text_sha256: "4e3a2cea7ef54a9a45505cd2e6528362d033befac4eee726d6385687f78beb4c",
+    tokenizer_file: "siglip-large-tokenizer.json",
+    tokenizer_url: "https://huggingface.co/Xenova/siglip-large-patch16-256/resolve/main/tokenizer.json",
+    tokenizer_sha256: "798a8118466a62b99c98fc111134d76b0905f92debc0536d2602aa5bd97c0ab9",
+    download_mb: 640,
+};
+
+/// Resolve a stored model id ("fast" | "best") to its spec.
+pub fn spec_for(id: &str) -> &'static VisionSpec {
+    if id.eq_ignore_ascii_case("best") {
+        &BEST_MODEL
+    } else {
+        &FAST_MODEL
+    }
+}
+
+static ACTIVE: Mutex<&'static VisionSpec> = Mutex::new(&FAST_MODEL);
+
+pub fn set_active_model(spec: &'static VisionSpec) {
+    if let Ok(mut guard) = ACTIVE.lock() {
+        *guard = spec;
+    }
+}
+
+pub fn active_model() -> &'static VisionSpec {
+    ACTIVE.lock().map(|guard| *guard).unwrap_or(&FAST_MODEL)
+}
+
+const TAG_TEMPERATURE: f32 = 100.0;
 
 pub struct Clip {
     vision: Session,
@@ -56,7 +129,7 @@ pub struct ClipTag {
     pub score: f32,
 }
 
-static SHARED: Mutex<Option<(usize, Clip)>> = Mutex::new(None);
+static SHARED: Mutex<Option<(usize, &'static str, Clip)>> = Mutex::new(None);
 static MODELS_DIR: OnceLock<PathBuf> = OnceLock::new();
 
 pub fn set_models_dir(dir: PathBuf) {
@@ -67,20 +140,25 @@ pub fn with_engine<T>(
     threads: usize,
     op: impl FnOnce(&mut Clip) -> Result<T, VisionError>,
 ) -> Result<T, VisionError> {
+    let model = active_model();
     let mut guard = SHARED.lock().unwrap_or_else(|err| err.into_inner());
-    if guard.as_ref().is_none_or(|(current, _)| *current != threads) {
-        *guard = Some((threads, load(threads)?));
+    if guard
+        .as_ref()
+        .is_none_or(|(current_threads, current_id, _)| *current_threads != threads || *current_id != model.id)
+    {
+        *guard = Some((threads, model.id, load(threads)?));
     }
-    op(&mut guard.as_mut().expect("clip engine").1)
+    op(&mut guard.as_mut().expect("clip engine").2)
 }
 
 pub fn load(threads: usize) -> Result<Clip, VisionError> {
-    ensure_file(VISION_MODEL, VISION_URL, VISION_SHA256)?;
-    ensure_file(TEXT_MODEL, TEXT_URL, TEXT_SHA256)?;
-    ensure_file(TOKENIZER_FILE, TOKENIZER_URL, TOKENIZER_SHA256)?;
+    let spec = active_model();
+    ensure_file(spec.vision_file, spec.vision_url, spec.vision_sha256)?;
+    ensure_file(spec.text_file, spec.text_url, spec.text_sha256)?;
+    ensure_file(spec.tokenizer_file, spec.tokenizer_url, spec.tokenizer_sha256)?;
     let environment = environment()?;
-    let vision = session(environment, VISION_MODEL, threads)?;
-    let text = session(environment, TEXT_MODEL, threads)?;
+    let vision = session(environment, spec.vision_file, threads)?;
+    let text = session(environment, spec.text_file, threads)?;
     let tokenizer = load_tokenizer()?;
     let mut clip = Clip {
         vision_in: tensor_name(&vision, true, &["pixel_values"]),
@@ -109,7 +187,8 @@ impl Clip {
 
     pub fn encode_text(&mut self, text: &str) -> Result<Vec<f32>, VisionError> {
         let ids = self.tokenize(text)?;
-        let array = Array2::from_shape_vec((1, CONTEXT), ids).map_err(|err| {
+        let context = active_model().context;
+        let array = Array2::from_shape_vec((1, context), ids).map_err(|err| {
             VisionError::Decode(format!("clip text tensor: {err}"))
         })?;
         let tensor = Tensor::from_array(array)?;
@@ -176,10 +255,14 @@ impl Clip {
             .tokenizer
             .encode(text, true)
             .map_err(|err| VisionError::Decode(format!("clip tokenizer: {err}")))?;
+        let (context, pad_id) = {
+            let spec = active_model();
+            (spec.context, spec.pad_id)
+        };
         let mut ids: Vec<i64> = encoding.get_ids().iter().map(|id| i64::from(*id)).collect();
-        ids.truncate(CONTEXT);
-        while ids.len() < CONTEXT {
-            ids.push(i64::from(PAD_ID));
+        ids.truncate(context);
+        while ids.len() < context {
+            ids.push(i64::from(pad_id));
         }
         Ok(ids)
     }
@@ -210,20 +293,21 @@ pub fn rewrite_query(query: &str) -> String {
 }
 
 fn load_tokenizer() -> Result<Tokenizer, VisionError> {
-    let path = model_path(TOKENIZER_FILE);
+    let spec = active_model();
+    let path = model_path(spec.tokenizer_file);
     let mut tokenizer = Tokenizer::from_file(&path).map_err(|err| {
         VisionError::Decode(format!("clip tokenizer {}: {err}", path.display()))
     })?;
     let _ = tokenizer.with_padding(Some(PaddingParams {
-        strategy: PaddingStrategy::Fixed(CONTEXT),
+        strategy: PaddingStrategy::Fixed(spec.context),
         direction: PaddingDirection::Right,
         pad_to_multiple_of: None,
-        pad_id: PAD_ID,
+        pad_id: spec.pad_id,
         pad_type_id: 0,
         pad_token: "</s>".into(),
     }));
     let _ = tokenizer.with_truncation(Some(TruncationParams {
-        max_length: CONTEXT,
+        max_length: spec.context,
         stride: 0,
         strategy: tokenizers::TruncationStrategy::LongestFirst,
         direction: TruncationDirection::Right,
@@ -232,18 +316,21 @@ fn load_tokenizer() -> Result<Tokenizer, VisionError> {
 }
 
 fn clip_resize(image: &RgbImage) -> RgbImage {
-    // SigLIP resizes straight to 224x224 (no centre crop).
-    image::imageops::resize(image, 224, 224, FilterType::CatmullRom)
+    // SigLIP resizes straight to a square (no centre crop).
+    let size = active_model().image_size;
+    image::imageops::resize(image, size, size, FilterType::CatmullRom)
 }
 
 fn nchw(image: &RgbImage) -> Array4<f32> {
-    let mut tensor = Array4::<f32>::zeros((1, 3, 224, 224));
-    for y in 0..224 {
-        for x in 0..224 {
-            let pixel = image.get_pixel(x, y);
+    let spec = active_model();
+    let size = spec.image_size as usize;
+    let mut tensor = Array4::<f32>::zeros((1, 3, size, size));
+    for y in 0..size {
+        for x in 0..size {
+            let pixel = image.get_pixel(x as u32, y as u32);
             for channel in 0..3 {
-                tensor[[0, channel, y as usize, x as usize]] =
-                    (pixel[channel] as f32 / 255.0 - CLIP_MEAN[channel]) / CLIP_STD[channel];
+                tensor[[0, channel, y, x]] =
+                    (pixel[channel] as f32 / 255.0 - spec.mean[channel]) / spec.std[channel];
             }
         }
     }
@@ -698,11 +785,12 @@ mod tests {
 
     #[test]
     fn tokenizer_encodes_within_the_siglip_context() {
-        ensure_file(TOKENIZER_FILE, TOKENIZER_URL, TOKENIZER_SHA256).unwrap();
+        let spec = active_model();
+        ensure_file(spec.tokenizer_file, spec.tokenizer_url, spec.tokenizer_sha256).unwrap();
         let tok = load_tokenizer().unwrap();
         let ids = tok.encode("a photo of a dog", true).unwrap();
         assert!(!ids.get_ids().is_empty());
-        assert!(ids.get_ids().len() <= CONTEXT);
+        assert!(ids.get_ids().len() <= spec.context);
         assert!(ids.get_ids().iter().all(|id| *id < 32_000));
     }
 }

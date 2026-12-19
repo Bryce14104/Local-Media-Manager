@@ -1,4 +1,5 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
+import { listVisionModels, setVisionModel } from "../../lib/api";
 import { formatBytes, formatTimestamp } from "../../lib/format";
 import { openExternal, SHELF_PRICING_URL, SHELF_SITE } from "../../lib/license";
 import {
@@ -9,7 +10,7 @@ import {
   powerPresetId,
   previewPresetId,
 } from "../../lib/settings";
-import type { BackupStatus, Entitlement, Settings, VolumeRecord } from "../../lib/types";
+import type { BackupStatus, Entitlement, Settings, VisionModelInfo, VolumeRecord } from "../../lib/types";
 import { formatLatitude, formatLongitude } from "../../studio/geo";
 import { TILE_ATTRIBUTION, TILE_BUDGET, cacheRegion, clearAllRegions, clearRegion, planRegion } from "../../studio/mapLibrary";
 import { ZOOM_STEPS, type MapZoom } from "../../studio/mapRegions";
@@ -648,7 +649,76 @@ function ProcessingPanel({
           {settings.vision_threads == null ? "auto threads" : `${settings.vision_threads} threads`}
         </p>
       </PrefCard>
+
+      <VisionModelCard settings={settings} onSettings={onSettings} />
     </div>
+  );
+}
+
+function VisionModelCard({ settings, onSettings }: { settings: Settings; onSettings: (next: Settings) => void }) {
+  const [models, setModels] = useState<VisionModelInfo[]>([]);
+  const [busy, setBusy] = useState(false);
+  const active = settings.vision_model;
+
+  useEffect(() => {
+    let cancel = false;
+    void listVisionModels()
+      .then((rows) => {
+        if (!cancel) setModels(rows);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancel = true;
+    };
+  }, [active]);
+
+  const options: VisionModelInfo[] =
+    models.length > 0
+      ? models
+      : [
+          { id: "fast", label: "Fast", dim: 768, downloadMb: 210, active: active === "fast" },
+          { id: "best", label: "Best", dim: 1024, downloadMb: 640, active: active === "best" },
+        ];
+
+  return (
+    <PrefCard
+      title="AI model"
+      hint="Fast is small and runs anywhere. Best is sharper at hard queries but needs a bigger one-time download and a re-index."
+    >
+      <div className="grid grid-cols-2 gap-1">
+        {options.map((model) => (
+          <button
+            key={model.id}
+            type="button"
+            disabled={busy}
+            onClick={async () => {
+              if (model.id === active || busy) return;
+              setBusy(true);
+              try {
+                const saved = await setVisionModel(model.id);
+                onSettings(saved);
+              } catch {
+                // Keep the current choice if the switch fails.
+              } finally {
+                setBusy(false);
+              }
+            }}
+            className={`rounded-lg border px-2 py-1.5 text-left text-xs disabled:opacity-50 ${
+              model.id === active ? "border-teal bg-teal/10 text-teal" : "border-line text-mute hover:text-foam"
+            }`}
+          >
+            <span className="block">{model.label}</span>
+            <span className="mt-0.5 block text-[10px] text-mute">
+              ~{model.downloadMb} MB · {model.dim}-d
+            </span>
+          </button>
+        ))}
+      </div>
+      <p className="mt-2 text-[11px] text-mute">
+        Switching clears the stored vectors and re-indexes in the background — search keeps working on what is already
+        indexed.
+      </p>
+    </PrefCard>
   );
 }
 
