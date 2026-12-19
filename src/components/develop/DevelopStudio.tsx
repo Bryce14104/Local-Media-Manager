@@ -290,7 +290,7 @@ export function DevelopStudio({
       }
       const { save } = await import("@tauri-apps/plugin-dialog");
       const destination = await save({
-        title: "Save edited JPEG",
+        title: item.format === "video" ? "Save clip frame as JPEG" : "Save edited JPEG",
         defaultPath: fallback,
         filters: [{ name: "JPEG", extensions: ["jpg", "jpeg"] }],
       });
@@ -329,7 +329,7 @@ export function DevelopStudio({
         <ToolButton label="Before" pressed={compare === "before"} onClick={() => setCompare("before")} />
         <ToolButton label="Split" pressed={compare === "split"} onClick={() => setCompare("split")} />
         <ToolButton label="After" pressed={compare === "after"} onClick={() => setCompare("after")} />
-        <ToolButton label="Save JPEG" onClick={() => void exportCopy()} />
+        <ToolButton label={item.format === "video" ? "Save frame" : "Save JPEG"} onClick={() => void exportCopy()} />
         <button
           type="button"
           onClick={onClose}

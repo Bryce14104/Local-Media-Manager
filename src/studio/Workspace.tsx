@@ -2414,8 +2414,6 @@ export function Workspace() {
                 }
               : undefined
           }
-          onFlag={(flag) => void applyFlag(lightboxItem.id, flag)}
-          onRate={(rating) => rate(lightboxItem.id, rating)}
           onSimilar={() => void showSimilar(lightboxItem)}
           comparePrevious={comparePrevious}
           onToggleCompare={() => setComparePrevious((current) => !current)}

@@ -22,8 +22,6 @@ type LightboxProps = {
   onOriginal?: () => void;
   onCopyPath?: () => void;
   onEdit?: () => void;
-  onFlag?: (flag: "pick" | "reject" | "unflagged") => void;
-  onRate?: (rating: number | null) => void;
   onSimilar?: () => void;
   comparePrevious?: boolean;
   onToggleCompare?: () => void;
@@ -53,8 +51,6 @@ export function Lightbox({
   onOriginal,
   onCopyPath,
   onEdit,
-  onFlag,
-  onRate,
   onSimilar,
   comparePrevious = false,
   onToggleCompare,
@@ -526,50 +522,19 @@ export function Lightbox({
           clip ? "pb-16 md:pb-20" : "pb-3"
         }`}
       >
-        {onFlag || onRate ? (
+        {onToggleCompare && before ? (
           <div className="pointer-events-auto mb-2 flex justify-center gap-1">
-            {onFlag ? (
-              <>
-                <Hud onClick={() => onFlag("pick")} active={item.flag === "pick"}>
-                  Pick
-                </Hud>
-                <Hud onClick={() => onFlag("reject")} active={item.flag === "reject"}>
-                  Reject
-                </Hud>
-              </>
-            ) : null}
-            {onRate
-              ? [1, 2, 3, 4, 5].map((value) => (
-                  <Hud key={value} onClick={() => onRate(item.rating === value ? null : value)} active={item.rating === value}>
-                    {value}
-                  </Hud>
-                ))
-              : null}
-            {onToggleCompare && before ? (
-              <Hud onClick={onToggleCompare} active={comparePrevious}>
-                Two-up
-              </Hud>
-            ) : null}
-            <Hud
-              onClick={() =>
-                setZoom((current) => {
-                  if (current > 1.05) {
-                    setPan({ x: 0, y: 0 });
-                    return 1;
-                  }
-                  return 3;
-                })
-              }
-              active={zoom > 1.05}
-            >
-              1:1
+            <Hud onClick={onToggleCompare} active={comparePrevious}>
+              Two-up
             </Hud>
           </div>
         ) : null}
         {videoEl ? (
-          <div className="pointer-events-auto mb-2 flex items-center justify-center gap-3">
-            <Hud onClick={() => toggleVideoTransport(videoEl)}>{videoState.playing ? "Pause" : "Play"}</Hud>
-            <span className="w-11 text-right font-mono text-[11px] text-white/70">{formatClock(videoState.current)}</span>
+          <div className="pointer-events-auto mx-auto mb-2 flex w-fit max-w-full items-center gap-1.5 rounded-full border border-white/12 bg-black/55 px-2 py-1 backdrop-blur-md">
+            <TransportButton label={videoState.playing ? "Pause" : "Play"} onClick={() => toggleVideoTransport(videoEl)}>
+              {videoState.playing ? <PauseIcon /> : <PlayIcon />}
+            </TransportButton>
+            <span className="w-10 text-right font-mono text-[11px] text-white/70">{formatClock(videoState.current)}</span>
             <input
               type="range"
               min={0}
@@ -580,16 +545,20 @@ export function Lightbox({
                 videoEl.currentTime = Number(event.currentTarget.value);
               }}
               aria-label="Seek"
-              className="h-1 w-52 accent-teal"
+              className="h-1.5 w-48 cursor-pointer accent-teal md:w-72"
             />
-            <span className="w-11 font-mono text-[11px] text-white/70">{formatClock(videoState.duration)}</span>
-            <Hud
+            <span className="w-10 font-mono text-[11px] text-white/70">{formatClock(videoState.duration)}</span>
+            <TransportButton
+              label={videoState.muted ? "Unmute" : "Mute"}
               onClick={() => {
                 videoEl.muted = !videoEl.muted;
               }}
             >
-              {videoState.muted ? "Unmute" : "Mute"}
-            </Hud>
+              {videoState.muted ? <MutedIcon /> : <SoundIcon />}
+            </TransportButton>
+            <TransportButton label="Full screen" onClick={() => void toggleFullscreen()}>
+              <FullIcon />
+            </TransportButton>
           </div>
         ) : null}
         {item.format === "video" ? (
@@ -695,6 +664,28 @@ function Hud({
       type="button"
       onClick={onClick}
       className={`rounded-full px-2.5 py-1 text-[11px] ${active ? "bg-teal text-teal-ink" : "border border-white/15 bg-black/40 text-white/80"}`}
+    >
+      {children}
+    </button>
+  );
+}
+
+function TransportButton({
+  label,
+  onClick,
+  children,
+}: {
+  label: string;
+  onClick: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      title={label}
+      onClick={onClick}
+      className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-foam hover:bg-white/15"
     >
       {children}
     </button>
@@ -842,6 +833,41 @@ function ExitFullIcon() {
         strokeWidth="1.5"
         strokeLinecap="round"
       />
+    </svg>
+  );
+}
+
+function PlayIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden>
+      <path d="M3 1.5v11L12 7 3 1.5Z" fill="currentColor" />
+    </svg>
+  );
+}
+
+function PauseIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden>
+      <rect x="3" y="2" width="3" height="10" rx="0.6" fill="currentColor" />
+      <rect x="8" y="2" width="3" height="10" rx="0.6" fill="currentColor" />
+    </svg>
+  );
+}
+
+function SoundIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden>
+      <path d="M3 6h2l3-2.6v9.2L5 10H3V6Z" fill="currentColor" />
+      <path d="M10.4 5.4a4 4 0 0 1 0 5.2" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+function MutedIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden>
+      <path d="M3 6h2l3-2.6v9.2L5 10H3V6Z" fill="currentColor" />
+      <path d="m10.4 6 3 4M13.4 6l-3 4" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
     </svg>
   );
 }

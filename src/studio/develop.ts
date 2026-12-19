@@ -187,7 +187,7 @@ export function applyGrade(target: DevelopSettings, grade: DevelopSettings): Dev
 export function gradeHint(item: { format: string; fileName: string }): string {
   const name = item.fileName.toLowerCase();
   if (item.format === "video" || /\.(braw|r3d|ari|mxf)$/.test(name)) {
-    return "Grading the 3 fps proxy. The camera file stays on disk.";
+    return "Editing this clip's preview frame. The camera file stays on disk.";
   }
   if (item.format === "raw" || /\.(dng|cr2|cr3|nef|arw|orf|rw2|raf|pef|srw)$/.test(name)) {
     return "Grading the JPEG preview. The RAW/DNG stays on disk.";
