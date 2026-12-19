@@ -196,6 +196,14 @@ export type VisionModelInfo = {
   active: boolean;
 };
 
+export type VisionStatus = {
+  model: string;
+  dim: number;
+  gpuRequested: boolean;
+  gpuActive: boolean;
+  pending: number;
+};
+
 export type BackupRule = {
   source_fingerprint: string;
   source_label: string | null;

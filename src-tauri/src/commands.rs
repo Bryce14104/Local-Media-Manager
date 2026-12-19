@@ -704,6 +704,34 @@ pub fn set_vision_model(
     Ok(saved)
 }
 
+/// Snapshot of the vision pipeline, for the Preferences status line.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VisionStatus {
+    pub model: String,
+    pub dim: usize,
+    pub gpu_requested: bool,
+    pub gpu_active: bool,
+    pub pending: usize,
+}
+
+#[tauri::command]
+pub fn vision_status(state: State<'_, Library>) -> VisionStatus {
+    let settings = services::load_settings(&state);
+    let spec = services::spec_for(&settings.vision_model);
+    let pending = state
+        .pending_vision(spec.dim)
+        .map(|rows| rows.len())
+        .unwrap_or(0);
+    VisionStatus {
+        model: spec.id.to_string(),
+        dim: spec.dim,
+        gpu_requested: settings.use_gpu,
+        gpu_active: services::gpu_active(),
+        pending,
+    }
+}
+
 #[tauri::command]
 pub fn backup_status(state: State<'_, Library>) -> Result<services::BackupStatus, String> {
     Ok(services::backup_status(&state))

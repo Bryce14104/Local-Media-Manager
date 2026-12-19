@@ -133,9 +133,16 @@ pub struct ClipTag {
 static SHARED: Mutex<Option<(usize, &'static str, bool, Clip)>> = Mutex::new(None);
 static MODELS_DIR: OnceLock<PathBuf> = OnceLock::new();
 static GPU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// True once a session has been built with the CoreML EP without error.
+static GPU_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub fn set_models_dir(dir: PathBuf) {
     let _ = MODELS_DIR.set(dir);
+}
+
+/// Whether the last session actually loaded with GPU acceleration.
+pub fn gpu_active() -> bool {
+    GPU_ACTIVE.load(Ordering::Relaxed)
 }
 
 /// Toggle GPU offload (CoreML on Apple Silicon). The engine reloads when it
@@ -438,13 +445,21 @@ fn session(
     if !path.is_file() {
         return Err(VisionError::MissingModel(path.display().to_string()));
     }
-    match build_session(environment, &path, threads, gpu_enabled()) {
-        Ok(session) => Ok(session),
+    let want_gpu = gpu_enabled();
+    match build_session(environment, &path, threads, want_gpu) {
+        Ok(session) => {
+            if want_gpu {
+                GPU_ACTIVE.store(true, Ordering::Relaxed);
+            }
+            Ok(session)
+        }
         Err(error) => {
-            if gpu_enabled() {
+            if want_gpu {
                 eprintln!("shelf index: GPU offload unavailable ({error}); falling back to CPU");
+                GPU_ACTIVE.store(false, Ordering::Relaxed);
                 build_session(environment, &path, threads, false).map_err(VisionError::from)
             } else {
+                GPU_ACTIVE.store(false, Ordering::Relaxed);
                 Err(error.into())
             }
         }

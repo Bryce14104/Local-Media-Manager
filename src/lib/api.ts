@@ -18,6 +18,7 @@ import type {
   UpdateCheck,
   VolumeRecord,
   VisionModelInfo,
+  VisionStatus,
   WatchedRoot,
 } from "./types";
 
@@ -421,6 +422,11 @@ export async function listVisionModels(): Promise<VisionModelInfo[]> {
 export async function setVisionModel(model: string): Promise<Settings> {
   assertBridge();
   return invoke<Settings>("set_vision_model", { model });
+}
+
+export async function visionStatus(): Promise<VisionStatus> {
+  assertBridge();
+  return invoke<VisionStatus>("vision_status");
 }
 
 export async function backupStatus(): Promise<BackupStatus> {

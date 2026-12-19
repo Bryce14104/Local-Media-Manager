@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { listVisionModels, setVisionModel } from "../../lib/api";
+import { listVisionModels, setVisionModel, visionStatus } from "../../lib/api";
 import { formatBytes, formatTimestamp } from "../../lib/format";
 import { openExternal, SHELF_PRICING_URL, SHELF_SITE } from "../../lib/license";
 import {
@@ -10,7 +10,7 @@ import {
   powerPresetId,
   previewPresetId,
 } from "../../lib/settings";
-import type { BackupStatus, Entitlement, Settings, VisionModelInfo, VolumeRecord } from "../../lib/types";
+import type { BackupStatus, Entitlement, Settings, VisionModelInfo, VisionStatus, VolumeRecord } from "../../lib/types";
 import { formatLatitude, formatLongitude } from "../../studio/geo";
 import { TILE_ATTRIBUTION, TILE_BUDGET, cacheRegion, clearAllRegions, clearRegion, planRegion } from "../../studio/mapLibrary";
 import { ZOOM_STEPS, type MapZoom } from "../../studio/mapRegions";
@@ -657,6 +657,7 @@ function ProcessingPanel({
 
 function VisionModelCard({ settings, onSettings }: { settings: Settings; onSettings: (next: Settings) => void }) {
   const [models, setModels] = useState<VisionModelInfo[]>([]);
+  const [status, setStatus] = useState<VisionStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const active = settings.vision_model;
 
@@ -671,6 +672,18 @@ function VisionModelCard({ settings, onSettings }: { settings: Settings; onSetti
       cancel = true;
     };
   }, [active]);
+
+  useEffect(() => {
+    let cancel = false;
+    void visionStatus()
+      .then((row) => {
+        if (!cancel) setStatus(row);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancel = true;
+    };
+  }, [active, settings.use_gpu]);
 
   const options: VisionModelInfo[] =
     models.length > 0
@@ -724,6 +737,18 @@ function VisionModelCard({ settings, onSettings }: { settings: Settings; onSetti
           checked={settings.use_gpu}
           onChange={(value) => onSettings({ ...settings, use_gpu: value })}
         />
+        {status ? (
+          <p className="mt-1 text-[11px] text-mute">
+            {status.gpuActive
+              ? "Accelerated — CoreML (Neural Engine / GPU)"
+              : status.gpuRequested
+                ? "CPU — GPU acceleration unavailable on this build"
+                : "CPU"}
+            {status.pending > 0
+              ? ` · re-indexing ${status.pending} ${status.pending === 1 ? "photo" : "photos"}…`
+              : ""}
+          </p>
+        ) : null}
       </div>
     </PrefCard>
   );

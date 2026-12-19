@@ -159,6 +159,7 @@ pub fn run() {
             commands::set_settings,
             commands::list_vision_models,
             commands::set_vision_model,
+            commands::vision_status,
             commands::backup_status,
             commands::set_backup_destination,
             commands::save_backup_rule,
