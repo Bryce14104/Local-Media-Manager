@@ -3906,7 +3906,7 @@ dependencies = [
 
 [[package]]
 name = "shelf"
-version = "0.4.6"
+version = "0.4.7"
 dependencies = [
  "image",
  "jpeg-decoder",

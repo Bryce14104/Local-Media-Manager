@@ -38,6 +38,13 @@ const SEARCH_LIMIT: usize = 500;
 const TAG_EXACT_BONUS: f32 = 1.0;
 /// Score bonus for a partial tag match.
 const TAG_PARTIAL_BONUS: f32 = 0.4;
+/// "Similar" cut: frames within this margin of the best match are returned, so
+/// it tracks the model instead of a fixed cosine that drifts.
+const SIMILAR_MARGIN: f32 = 0.10;
+/// Absolute floor so a lone frame does not drag in unrelated ones.
+const SIMILAR_FLOOR: f32 = 0.05;
+/// Most similar frames to return.
+const SIMILAR_LIMIT: usize = 48;
 
 #[derive(Debug, Error)]
 pub enum VisionError {
@@ -351,29 +358,35 @@ pub fn similar_to(library: &Library, path: &str) -> Result<Vec<AiSearchHit>, Vis
         .flatten()
         .map(|row| row.id);
     let rows = library.visual_embeddings()?;
+    let dim = super::clip::active_model().dim;
     let Some((_, _, probe)) = rows.iter().find(|(id, file, _)| {
         media_id.is_some_and(|want| *id == want) || file == path
     }) else {
         return Ok(Vec::new());
     };
-    let mut hits = Vec::new();
+    let mut scored: Vec<(i64, String, f32)> = Vec::with_capacity(rows.len());
     for (id, file, embedding) in &rows {
-        if media_id.is_some_and(|want| *id == want) {
+        if media_id.is_some_and(|want| *id == want) || embedding.len() != dim {
             continue;
         }
-        let score = super::clip::cosine(embedding, probe);
-        if score < 0.15 {
-            continue;
-        }
-        hits.push(AiSearchHit {
-            media_id: *id,
-            path: file.clone(),
+        scored.push((*id, file.clone(), super::clip::cosine(embedding, probe)));
+    }
+    scored.sort_by(|left, right| right.2.partial_cmp(&left.2).unwrap_or(std::cmp::Ordering::Equal));
+    // Relative cut: keep the frames in the best match's cluster, rather than a
+    // fixed cosine that drifts as the model changes.
+    let best = scored.first().map(|row| row.2).unwrap_or(f32::NEG_INFINITY);
+    let floor = (best - SIMILAR_MARGIN).max(SIMILAR_FLOOR);
+    let hits: Vec<AiSearchHit> = scored
+        .into_iter()
+        .filter(|(_, _, score)| *score >= floor)
+        .take(SIMILAR_LIMIT)
+        .map(|(media_id, path, score)| AiSearchHit {
+            media_id,
+            path,
             score,
             label: "similar".into(),
-        });
-    }
-    hits.sort_by(|left, right| right.score.partial_cmp(&left.score).unwrap_or(std::cmp::Ordering::Equal));
-    hits.truncate(48);
+        })
+        .collect();
     Ok(hits)
 }
 
