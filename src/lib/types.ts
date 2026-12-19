@@ -199,6 +199,7 @@ export type VisionModelInfo = {
 export type VisionStatus = {
   model: string;
   dim: number;
+  gpuSupported: boolean;
   gpuRequested: boolean;
   gpuActive: boolean | null;
   pending: number;

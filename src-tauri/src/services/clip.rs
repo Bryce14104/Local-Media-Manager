@@ -154,9 +154,20 @@ pub fn gpu_state() -> Option<bool> {
 /// Toggle GPU offload (CoreML on Apple Silicon). The engine reloads when it
 /// changes; an unsupported provider falls back to CPU per-session.
 pub fn apply_gpu(enabled: bool) {
-    GPU.store(enabled, Ordering::Relaxed);
-    // Re-measure on the next load so the status reflects the new choice.
-    GPU_STATE.store(0, Ordering::Relaxed);
+    // GPU offload is macOS-only (CoreML); elsewhere report it unavailable so
+    // the UI stays honest.
+    #[cfg(target_vendor = "apple")]
+    {
+        GPU.store(enabled, Ordering::Relaxed);
+        // Re-measure on the next load so the status reflects the new choice.
+        GPU_STATE.store(0, Ordering::Relaxed);
+    }
+    #[cfg(not(target_vendor = "apple"))]
+    {
+        let _ = enabled;
+        GPU.store(false, Ordering::Relaxed);
+        GPU_STATE.store(2, Ordering::Relaxed);
+    }
 }
 
 fn gpu_enabled() -> bool {
@@ -480,7 +491,8 @@ fn build_session(
     use_gpu: bool,
 ) -> Result<Session, ort::Error> {
     let builder = Session::builder(environment)?.with_intra_threads(threads)?;
-    let mut builder = if use_gpu {
+    #[cfg(target_vendor = "apple")]
+    let builder = if use_gpu {
         // NeuralNetwork (not MLProgram): MLProgram fails to compile the
         // quantized vision graph on macOS (MLModel error -14), NeuralNetwork
         // loads it fine and still runs on the Neural Engine / GPU.
@@ -490,6 +502,9 @@ fn build_session(
     } else {
         builder
     };
+    #[cfg(not(target_vendor = "apple"))]
+    let _ = use_gpu;
+    let mut builder = builder;
     builder.commit_from_file(path)
 }
 

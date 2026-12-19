@@ -721,6 +721,7 @@ pub fn set_vision_model(
 pub struct VisionStatus {
     pub model: String,
     pub dim: usize,
+    pub gpu_supported: bool,
     pub gpu_requested: bool,
     /// `None` until the model has loaded; then true (CoreML) or false (CPU).
     pub gpu_active: Option<bool>,
@@ -738,6 +739,7 @@ pub fn vision_status(state: State<'_, Library>) -> VisionStatus {
     VisionStatus {
         model: spec.id.to_string(),
         dim: spec.dim,
+        gpu_supported: cfg!(target_vendor = "apple"),
         gpu_requested: settings.use_gpu,
         gpu_active: services::gpu_state(),
         pending,

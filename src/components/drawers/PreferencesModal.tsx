@@ -742,25 +742,31 @@ function VisionModelCard({ settings, onSettings }: { settings: Settings; onSetti
         indexed.
       </p>
       <div className="mt-2 border-t border-line pt-2">
-        <PrefToggle
-          label="Use GPU acceleration (Apple Neural Engine / GPU)"
-          checked={settings.use_gpu}
-          onChange={(value) => onSettings({ ...settings, use_gpu: value })}
-        />
-        {status ? (
-          <p className="mt-1 text-[11px] text-mute">
-            {status.gpuActive === true
-              ? "Accelerated — CoreML (Neural Engine / GPU)"
-              : !status.gpuRequested
-                ? "CPU"
-                : status.gpuActive == null
-                  ? "Checking GPU…"
-                  : "CPU — GPU acceleration unavailable on this build"}
-            {status.pending > 0
-              ? ` · re-indexing ${status.pending} ${status.pending === 1 ? "photo" : "photos"}…`
-              : ""}
-          </p>
-        ) : null}
+        {status && !status.gpuSupported ? (
+          <p className="text-[11px] text-mute">GPU acceleration (CoreML) is macOS-only.</p>
+        ) : (
+          <>
+            <PrefToggle
+              label="Use GPU acceleration (Apple Neural Engine / GPU)"
+              checked={settings.use_gpu}
+              onChange={(value) => onSettings({ ...settings, use_gpu: value })}
+            />
+            {status ? (
+              <p className="mt-1 text-[11px] text-mute">
+                {status.gpuActive === true
+                  ? "Accelerated — CoreML (Neural Engine / GPU)"
+                  : !status.gpuRequested
+                    ? "CPU"
+                    : status.gpuActive == null
+                      ? "Checking GPU…"
+                      : "CPU — GPU acceleration unavailable on this build"}
+                {status.pending > 0
+                  ? ` · re-indexing ${status.pending} ${status.pending === 1 ? "photo" : "photos"}…`
+                  : ""}
+              </p>
+            ) : null}
+          </>
+        )}
       </div>
     </PrefCard>
   );
