@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import { playableUrl } from "../../lib/api";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { needsBlobVideoWorkaround, playableUrl } from "../../lib/api";
 import { stageStyle } from "../../studio/develop";
 import type { StudioItem } from "../../studio/types";
 import { FrameStill } from "./FrameStill";
@@ -16,6 +16,11 @@ type ProgressiveMediaProps = {
 type Layer = {
   id: string;
   still: string;
+};
+
+type VideoCandidate = {
+  href: string;
+  file: string | null;
 };
 
 export function ProgressiveMedia({
@@ -45,6 +50,27 @@ export function ProgressiveMedia({
   const incoming = useRef(0);
   const onSizeRef = useRef(onSize);
   onSizeRef.current = onSize;
+
+  // Videos play the real file (native frame rate) when its drive is online, and
+  // fall back to the 3 fps on-disk proxy if the codec isn't decodable here. On
+  // Linux the custom-protocol video workaround needs the small proxy, so it is
+  // the only candidate there.
+  const videoCandidates = useMemo<VideoCandidate[]>(() => {
+    if (item.format !== "video") return [];
+    const list: VideoCandidate[] = [];
+    if (item.originalOnline && item.originalUrl && !needsBlobVideoWorkaround()) {
+      list.push({ href: item.originalUrl, file: null });
+    }
+    if (item.playUrl) {
+      list.push({ href: item.playUrl, file: item.playFile ?? null });
+    }
+    return list;
+  }, [item.format, item.originalOnline, item.originalUrl, item.playUrl, item.playFile]);
+  const [videoAttempt, setVideoAttempt] = useState<{ id: string; attempt: number }>({ id: item.id, attempt: 0 });
+  const attempt = videoAttempt.id === item.id ? videoAttempt.attempt : 0;
+  const activeVideo = videoCandidates[Math.min(attempt, Math.max(0, videoCandidates.length - 1))] ?? null;
+  const activeVideoHref = activeVideo?.href ?? null;
+  const activeVideoFile = activeVideo?.file ?? null;
 
   useEffect(() => {
     const token = incoming.current + 1;
@@ -89,12 +115,12 @@ export function ProgressiveMedia({
   }, [item.id, stillSrc, item.previewUrl]);
 
   useEffect(() => {
-    if (!wantsVideo) {
+    if (!wantsVideo || !activeVideoHref) {
       setBlobSrc(null);
       return;
     }
     let cancel = false;
-    void playableUrl(item.playFile, item.playUrl)
+    void playableUrl(activeVideoFile, activeVideoHref)
       .then((url) => {
         if (!cancel) setBlobSrc(url);
       })
@@ -107,7 +133,7 @@ export function ProgressiveMedia({
     return () => {
       cancel = true;
     };
-  }, [item.id, item.playFile, item.playUrl, wantsVideo]);
+  }, [item.id, activeVideoHref, activeVideoFile, wantsVideo]);
 
   useEffect(() => {
     if (!fullSrc || fullSrc === layer?.still) {
@@ -167,7 +193,7 @@ export function ProgressiveMedia({
     if (!blobSrc) {
       const token = incoming.current;
       try {
-        const url = await playableUrl(item.playFile, item.playUrl);
+        const url = await playableUrl(activeVideoFile, activeVideoHref);
         if (incoming.current !== token) return;
         if (url) setBlobSrc(url);
         else setBusy(false);
@@ -213,6 +239,16 @@ export function ProgressiveMedia({
               controls={showingVideo}
               className={`absolute inset-0 ${fitClass} ${showingVideo ? "opacity-100" : "opacity-0"}`}
               onLoadedMetadata={(event) => onSize?.(event.currentTarget.videoWidth, event.currentTarget.videoHeight)}
+              onError={() => {
+                // Original file failed to decode (unsupported codec, dropped
+                // drive) — drop to the 3 fps proxy if we have one.
+                setBusy(false);
+                setVideoAttempt((current) => {
+                  const used = current.id === item.id ? current.attempt : 0;
+                  const next = Math.min(used + 1, Math.max(0, videoCandidates.length - 1));
+                  return { id: item.id, attempt: next };
+                });
+              }}
               onPlaying={() => {
                 setShowingVideo(true);
                 setPaused(false);

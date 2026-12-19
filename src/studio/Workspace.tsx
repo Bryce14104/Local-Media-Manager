@@ -2509,6 +2509,9 @@ function withPreview(
     playUrl,
     playFile: playPath ?? null,
     inspectUrl: item.format === "video" ? playUrl : (proxyUrl ?? previewUrl),
-    originalUrl: item.format === "video" ? playUrl : original,
+    // Stills: the true original when its drive is online (the proxy paints first).
+    // Videos: the real file when online so it plays at its native frame rate;
+    // playUrl/playFile stay as the 3 fps on-disk fallback.
+    originalUrl: original,
   };
 }

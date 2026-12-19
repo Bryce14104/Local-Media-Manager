@@ -45,7 +45,7 @@ function CompareFrame({ item }: { item: StudioItem }) {
   return (
     <article className="flex h-full min-h-[28rem] flex-col overflow-hidden rounded-2xl border border-line bg-card md:min-h-0">
       <div className="min-h-0 flex-1 basis-0 bg-studio">
-        <ProgressiveMedia item={item} fit="contain" playback="hold" />
+        <ProgressiveMedia item={item} fit="contain" playback="hold" quality={item.originalOnline ? "full" : "proxy"} />
       </div>
       <div className="shrink-0 space-y-2 px-4 py-3">
         <div className="flex items-center justify-between gap-3">

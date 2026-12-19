@@ -142,7 +142,7 @@ export async function pickImportPaths(): Promise<string[] | null> {
 const playBlobs = new Map<string, string>();
 const MAX_PLAY_BLOBS = 6;
 
-function needsBlobVideoWorkaround(): boolean {
+export function needsBlobVideoWorkaround(): boolean {
   if (typeof navigator === "undefined") return false;
   return /linux/i.test(navigator.userAgent) && !/android/i.test(navigator.userAgent);
 }

@@ -369,7 +369,7 @@ export function Lightbox({
             item={item}
             fit="contain"
             playback="play"
-            quality={immersive || zoom > 1.05 ? "full" : "proxy"}
+            quality={item.originalOnline || immersive || zoom > 1.05 ? "full" : "proxy"}
             onSize={(nextWidth, nextHeight) => setNatural({ width: nextWidth, height: nextHeight })}
           />
         </div>
