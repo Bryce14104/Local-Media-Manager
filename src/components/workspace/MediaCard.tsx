@@ -32,7 +32,7 @@ export function MediaCard({
     <article
       id={`frame-${item.id}`}
       data-filename={item.fileName}
-      className={`group relative overflow-hidden border bg-card select-none [content-visibility:auto] [contain-intrinsic-size:240px] hover:[&_.js-check]:opacity-100 ${dense ? "rounded-md" : "rounded-xl"} ${
+      className={`group relative overflow-hidden border bg-card select-none hover:[&_.js-check]:opacity-100 ${dense ? "rounded-md" : "rounded-xl"} ${
         selected ? "border-teal" : focused ? "border-foam/50" : "border-transparent hover:border-line"
       }`}
     >

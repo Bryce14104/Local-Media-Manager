@@ -593,10 +593,16 @@ function Filmstrip({
 }) {
   const scroller = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    const node = scroller.current?.querySelector(`[data-strip="${CSS.escape(currentId)}"]`);
-    if (node instanceof HTMLElement) {
-      node.scrollIntoView({ inline: "center", block: "nearest", behavior: "smooth" });
-    }
+    const el = scroller.current;
+    if (!el) return;
+    const node = el.querySelector<HTMLElement>(`[data-strip="${CSS.escape(currentId)}"]`);
+    if (!node) return;
+    // Scroll only the strip itself (never ancestor containers, which made the
+    // whole lightbox jump) so the active frame stays centred as you navigate.
+    const elRect = el.getBoundingClientRect();
+    const nodeRect = node.getBoundingClientRect();
+    const delta = nodeRect.left - elRect.left - (elRect.width - nodeRect.width) / 2;
+    el.scrollTo({ left: Math.max(0, el.scrollLeft + delta), behavior: "smooth" });
   }, [currentId]);
   return (
     <div ref={scroller} className="pointer-events-auto flex gap-1 overflow-x-auto">
@@ -606,7 +612,7 @@ function Filmstrip({
           type="button"
           data-strip={frame.id}
           onClick={() => onJump?.(frame.id)}
-          className={`h-14 w-14 shrink-0 overflow-hidden rounded-md ${
+          className={`h-14 w-14 shrink-0 overflow-hidden rounded-md [content-visibility:auto] ${
             frame.id === currentId ? "ring-2 ring-teal ring-offset-1 ring-offset-black" : "opacity-65 hover:opacity-100"
           }`}
         >

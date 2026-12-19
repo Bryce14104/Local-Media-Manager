@@ -231,14 +231,18 @@ function Grid({
       const endRow = Math.min(rows, Math.ceil(localEnd / stride) + 2);
       const start = Math.min(items.length, startRow * cols);
       const end = Math.min(items.length, endRow * cols);
-      setWindowed({
-        width,
-        start,
-        end,
-        padTop: startRow * stride,
-        padBottom: Math.max(0, (rows - endRow) * stride),
-        cols,
-      });
+      const padTop = startRow * stride;
+      const padBottom = Math.max(0, (rows - endRow) * stride);
+      setWindowed((prev) =>
+        prev.width === width &&
+        prev.start === start &&
+        prev.end === end &&
+        prev.padTop === padTop &&
+        prev.padBottom === padBottom &&
+        prev.cols === cols
+          ? prev
+          : { width, start, end, padTop, padBottom, cols },
+      );
     };
     let frame = 0;
     const onScroll = () => {

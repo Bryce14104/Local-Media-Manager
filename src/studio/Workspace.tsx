@@ -97,7 +97,6 @@ import {
   isNeutralDevelop,
   type DevelopSettings,
 } from "./develop";
-import { burstStrip } from "./bursts";
 import { DEFAULT_EXPORT, blobToBytes, renderExportBlob } from "./exportFrame";
 import {
   AUTO_SCAN_POLL_MS,
@@ -377,10 +376,9 @@ export function Workspace() {
   );
   const lightboxIndex = lightboxPool.findIndex((item) => item.id === lightboxId);
   const lightboxItem = lightboxIndex >= 0 ? (lightboxPool[lightboxIndex] ?? null) : null;
-  const lightboxStrip = useMemo(
-    () => (lightboxItem ? burstStrip(lightboxPool, lightboxItem) : []),
-    [lightboxItem, lightboxPool],
-  );
+  // The lightbox filmstrip is the whole current pool in view order — a standard
+  // strip across every frame, not just those sharing a capture-time burst.
+  const lightboxStrip = lightboxPool;
   const comparePair: [StudioItem | null, StudioItem | null] = [
     items.find((item) => item.id === selectedIds[0]) ?? null,
     items.find((item) => item.id === selectedIds[1]) ?? null,
