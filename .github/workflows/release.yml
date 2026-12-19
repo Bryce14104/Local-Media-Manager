@@ -93,10 +93,28 @@ jobs:
         run: |
           echo "ORT_LIB_PATH=${{ runner.temp }}/onnxruntime-x86_64" >> "$GITHUB_ENV"
 
+      # Notarization auth key. A file path can't live in a secret, so materialise the
+      # .p8 for this run; Tauri picks it up via APPLE_API_KEY_PATH. No-op off macOS.
+      - name: Write App Store Connect API key
+        if: runner.os == 'macOS'
+        env:
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: |
+          umask 077
+          printf '%s\n' "$APPLE_API_KEY_P8" > "$RUNNER_TEMP/AuthKey_${{ secrets.APPLE_API_KEY }}.p8"
+          echo "APPLE_API_KEY_PATH=$RUNNER_TEMP/AuthKey_${{ secrets.APPLE_API_KEY }}.p8" >> "$GITHUB_ENV"
+
       - name: Build and upload release assets
         uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # macOS code signing + notarization. Ignored on the Windows and Linux legs.
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY_PATH: ${{ env.APPLE_API_KEY_PATH }}
         with:
           tagName: ${{ github.ref_name }}
           releaseName: Shelf ${{ github.ref_name }}
@@ -112,15 +130,7 @@ jobs:
             - **Apple Silicon (M1 / M2 / M3 / M4):** use the `aarch64` / `apple-silicon` asset.
             - **Intel Mac:** use the `x64` / `x86_64` asset.
 
-            ### macOS — “Shelf is damaged and can’t be opened”
-            1. Drag **Shelf.app** into **Applications**.
-            2. Open **Terminal** and run:
-
-            ```
-            xattr -cr "/Applications/Shelf.app"
-            ```
-
-            3. Open Shelf from Applications.
+            macOS builds are signed with a Developer ID and notarized by Apple, so Shelf opens with no security warning.
 
             ### Windows — SmartScreen / “Windows protected your PC”
             1. Run the installer (or `Shelf.exe`).
@@ -139,3 +149,7 @@ jobs:
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}
+
+      - name: Remove App Store Connect API key
+        if: always() && runner.os == 'macOS'
+        run: rm -f "$RUNNER_TEMP"/AuthKey_*.p8

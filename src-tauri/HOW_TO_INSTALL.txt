@@ -1,33 +1,19 @@
 Shelf — how to open the app
 ===========================
 
-Shelf is unsigned, so your OS will warn you the first time you open it.
-That is expected. Follow the steps for your platform.
-
 Shelf runs fully featured free for 14 days. After that, add a licence key
 from the Shelf site (Preferences → Licence) to keep importing. Browsing and
 exporting your library always work.
 
 
-macOS — pick the right build
-----------------------------
+macOS
+-----
 
 - Apple Silicon (M1 / M2 / M3 / M4): download the aarch64 / Apple Silicon build.
 - Intel Mac: download the x64 / x86_64 build.
 
-
-macOS — “Shelf” is damaged and can’t be opened
-----------------------------------------------
-
-1. Drag Shelf.app into Applications (if it is not there already).
-2. Open Terminal and run this exact command:
-
-   xattr -cr "/Applications/Shelf.app"
-
-3. Open Shelf from Applications as usual.
-
-What this does: it clears the quarantine flag Finder adds to downloads.
-It does not change the app itself.
+Drag Shelf.app into Applications and open it. The build is signed with a
+Developer ID and notarized by Apple, so it opens with no security warning.
 
 
 Windows — Windows protected your PC / SmartScreen
@@ -39,7 +25,7 @@ Windows — Windows protected your PC / SmartScreen
 
 
 Linux — AppImage will not run
------------------------------
+----------------------------
 
 1. Make the AppImage executable, then open it:
 
