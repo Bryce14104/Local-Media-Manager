@@ -31,6 +31,13 @@ src-tauri/models/face_recognition_sface_2021dec.onnx
 Shelf Showcase Video.mov
 Shelf-showcase/
 
+# Signing / notarization credentials — never commit these
+*.p12
+*.p8
+*.cer
+*.certSigningRequest
+*.mobileprovision
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json
