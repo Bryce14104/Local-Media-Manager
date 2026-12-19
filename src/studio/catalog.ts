@@ -246,6 +246,17 @@ export function frameBackground(seed: string): string {
   return `linear-gradient(160deg, hsl(${hue} 24% 24%) 0%, hsl(${second} 30% 12%) 68%, #0f1115 100%)`;
 }
 
+/** Undated frames (no usable capture date) sort to the very top. */
+function dateStamp(value: string): number {
+  const ms = captureMillis(value);
+  return Number.isFinite(ms) && ms > 0 ? ms : Number.POSITIVE_INFINITY;
+}
+
+export function isUndated(item: StudioItem): boolean {
+  const ms = captureMillis(item.capturedAt);
+  return !Number.isFinite(ms) || ms <= 0;
+}
+
 export function sortItems(items: StudioItem[], key: SortKey): StudioItem[] {
   if (key === "name") {
     return items.slice().sort((left, right) => left.fileName.localeCompare(right.fileName));
@@ -253,7 +264,7 @@ export function sortItems(items: StudioItem[], key: SortKey): StudioItem[] {
   if (key === "size") {
     return items.slice().sort((left, right) => right.fileSize - left.fileSize);
   }
-  const decorated = items.map((item) => ({ item, ms: captureMillis(item.capturedAt) }));
+  const decorated = items.map((item) => ({ item, ms: dateStamp(item.capturedAt) }));
   if (key === "camera") {
     decorated.sort(
       (left, right) => left.item.camera.localeCompare(right.item.camera) || right.ms - left.ms,

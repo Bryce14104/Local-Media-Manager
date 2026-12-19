@@ -800,6 +800,6 @@ function Chevron({ direction }: { direction: "left" | "right" }) {
 
 function formatCapture(value: string): string {
   const millis = Date.parse(value);
-  if (Number.isNaN(millis)) return value;
+  if (Number.isNaN(millis) || millis <= 0) return "Undated";
   return formatTimestamp(Math.floor(millis / 1000));
 }

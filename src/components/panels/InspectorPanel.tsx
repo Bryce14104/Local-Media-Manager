@@ -227,7 +227,7 @@ export function InspectorPanel({
               ) : null}
               <Fact
                 label="Captured"
-                value={formatTimestamp(Math.floor(new Date(item.capturedAt).getTime() / 1000))}
+                value={new Date(item.capturedAt).getTime() <= 0 ? "Undated" : formatTimestamp(Math.floor(new Date(item.capturedAt).getTime() / 1000))}
               />
               <Fact label="SHA-256" value={item.hash} mono />
             </dl>

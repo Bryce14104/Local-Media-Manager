@@ -59,7 +59,7 @@ function CompareFrame({ item }: { item: StudioItem }) {
           <Meta label="ISO" value={item.iso == null ? "—" : String(item.iso)} />
           <Meta label="Shutter" value={item.shutter ?? "—"} />
           <Meta label="Aperture" value={item.aperture ?? "—"} />
-          <Meta label="Captured" value={formatTimestamp(captured)} />
+          <Meta label="Captured" value={captured <= 0 ? "Undated" : formatTimestamp(captured)} />
         </dl>
       </div>
     </article>

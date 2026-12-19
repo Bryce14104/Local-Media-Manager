@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { collapseBursts as collapseBurstItems } from "../../studio/bursts";
+import { isUndated } from "../../studio/catalog";
 import { gridMetrics } from "../../studio/gridZoom";
-import { formatMonth } from "../../studio/query";
 import { formatShootDay, shootDay } from "../../studio/trips";
 import type { PointerMods } from "../../studio/selection";
 import type { GeoBounds, StudioItem, ViewMode } from "../../studio/types";
@@ -227,8 +227,8 @@ function Grid({
       metricsRef.current = { cols, stride, hostTop };
       const localStart = scrollTop - hostTop;
       const localEnd = localStart + viewH;
-      const startRow = Math.max(0, Math.floor(localStart / stride) - 2);
-      const endRow = Math.min(rows, Math.ceil(localEnd / stride) + 2);
+      const startRow = Math.min(rows, Math.max(0, Math.floor(localStart / stride) - 2));
+      const endRow = Math.min(rows, Math.max(startRow, Math.ceil(localEnd / stride) + 2));
       const start = Math.min(items.length, startRow * cols);
       const end = Math.min(items.length, endRow * cols);
       const padTop = startRow * stride;
@@ -319,19 +319,18 @@ function Timeline(props: Parameters<typeof Grid>[0]) {
     const groups: { day: string; label: string; items: StudioItem[] }[] = [];
     const byDay = new Map<string, { day: string; label: string; items: StudioItem[] }>();
     for (const item of props.items) {
-      const day = shootDay(item) || "Unknown";
+      const undated = isUndated(item);
+      const day = undated ? "__undated__" : shootDay(item);
       let entry = byDay.get(day);
       if (!entry) {
-        entry = {
-          day,
-          label: day === "Unknown" ? formatMonth("1970-01") : formatShootDay(day),
-          items: [],
-        };
+        entry = { day, label: undated ? "Undated" : formatShootDay(day), items: [] };
         byDay.set(day, entry);
         groups.push(entry);
       }
       entry.items.push(item);
     }
+    // Undated frames sit at the very top, whatever the sort.
+    groups.sort((left, right) => (left.day === "__undated__" ? -1 : right.day === "__undated__" ? 1 : 0));
     return groups;
   }, [props.items]);
 
