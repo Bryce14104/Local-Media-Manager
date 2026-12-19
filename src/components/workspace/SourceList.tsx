@@ -13,12 +13,13 @@ type SourceListProps = {
   onClear: () => void;
   onRescan: () => void;
   onRescanVolume?: (fingerprint: string) => void;
-  onAddFolder: () => void;
   importsLocked?: boolean;
   onRemoveVolume?: (volumeId: number) => void;
   onRevealFolder?: (path: string) => void;
   onOpenAlbum: (album: AlbumRecord) => void;
   onCreateAlbum?: (name: string) => void;
+  onRenameAlbum?: (album: AlbumRecord, name: string) => void;
+  onDeleteAlbum?: (album: AlbumRecord) => void;
 };
 
 export function SourceList({
@@ -31,12 +32,13 @@ export function SourceList({
   onClear,
   onRescan,
   onRescanVolume,
-  onAddFolder,
   importsLocked = false,
   onRemoveVolume,
   onRevealFolder,
   onOpenAlbum,
   onCreateAlbum,
+  onRenameAlbum,
+  onDeleteAlbum,
 }: SourceListProps) {
   const source = filters.find(
     (filter) => filter.kind === "volume" || filter.kind === "folder" || filter.kind === "album",
@@ -44,7 +46,27 @@ export function SourceList({
   const [infoId, setInfoId] = useState<number | null>(null);
   const [creatingAlbum, setCreatingAlbum] = useState(false);
   const [albumName, setAlbumName] = useState("");
+  const [albumMenuId, setAlbumMenuId] = useState<number | null>(null);
+  const [renamingId, setRenamingId] = useState<number | null>(null);
+  const [renameValue, setRenameValue] = useState("");
   const drives = useMemo(() => buildDrives(volumes, watches, items), [volumes, watches, items]);
+
+  useEffect(() => {
+    if (albumMenuId == null) return;
+    function onDown(event: MouseEvent) {
+      if ((event.target as HTMLElement).closest("[data-album-menu]")) return;
+      setAlbumMenuId(null);
+    }
+    function onKey(event: KeyboardEvent) {
+      if (event.key === "Escape") setAlbumMenuId(null);
+    }
+    window.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [albumMenuId]);
 
   return (
     <aside className="flex max-h-48 w-full shrink-0 flex-col border-b border-line bg-studio md:h-full md:max-h-none md:w-56 md:border-b-0 md:border-r">
@@ -156,13 +178,92 @@ export function SourceList({
             <ul className="space-y-0.5">
               {albums.map((album) => {
                 const active = source?.kind === "album" && source.albumId === album.id;
+                if (renamingId === album.id) {
+                  return (
+                    <li key={album.id} className="px-1 py-0.5">
+                      <form
+                        className="flex gap-1"
+                        onSubmit={(event) => {
+                          event.preventDefault();
+                          const trimmed = renameValue.trim();
+                          if (trimmed) onRenameAlbum?.(album, trimmed);
+                          setRenamingId(null);
+                          setRenameValue("");
+                        }}
+                      >
+                        <input
+                          value={renameValue}
+                          onChange={(event) => setRenameValue(event.target.value)}
+                          autoFocus
+                          className="min-w-0 flex-1 rounded-lg border border-line bg-card px-2 py-1 text-[11px] text-foam outline-none focus:border-teal"
+                        />
+                        <button type="submit" className="rounded-lg bg-teal px-2 py-1 text-[10px] font-medium text-teal-ink">
+                          Save
+                        </button>
+                      </form>
+                    </li>
+                  );
+                }
                 return (
-                  <li key={album.id}>
-                    <button type="button" onClick={() => onOpenAlbum(album)} className={rowClass(active)}>
-                      <span className="w-6" />
-                      <span className="min-w-0 flex-1 truncate text-left text-[12px]">{album.name}</span>
-                      <Count value={album.count} />
-                    </button>
+                  <li key={album.id} className="relative">
+                    <div className={rowClass(active)}>
+                      <button
+                        type="button"
+                        onClick={() => onOpenAlbum(album)}
+                        className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                      >
+                        <span className="w-6" />
+                        <span className="min-w-0 flex-1 truncate text-left text-[12px]">{album.name}</span>
+                        <Count value={album.count} />
+                      </button>
+                      {onRenameAlbum || onDeleteAlbum ? (
+                        <button
+                          type="button"
+                          data-album-menu
+                          aria-label={`Options for ${album.name}`}
+                          aria-expanded={albumMenuId === album.id}
+                          onClick={() => setAlbumMenuId((current) => (current === album.id ? null : album.id))}
+                          className="grid h-6 w-6 shrink-0 place-items-center rounded-full text-mute hover:bg-raised hover:text-foam"
+                        >
+                          ⋯
+                        </button>
+                      ) : null}
+                    </div>
+                    {albumMenuId === album.id ? (
+                      <div
+                        data-album-menu
+                        role="menu"
+                        className="absolute right-0 top-[calc(100%+0.15rem)] z-40 w-32 rounded-xl border border-line bg-card p-1 shadow-2xl shadow-black/40"
+                      >
+                        {onRenameAlbum ? (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setRenamingId(album.id);
+                              setRenameValue(album.name);
+                              setAlbumMenuId(null);
+                            }}
+                            className="block w-full rounded-lg px-2 py-1.5 text-left text-[11px] text-foam hover:bg-raised"
+                          >
+                            Rename
+                          </button>
+                        ) : null}
+                        {onDeleteAlbum ? (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setAlbumMenuId(null);
+                              onDeleteAlbum(album);
+                            }}
+                            className="block w-full rounded-lg px-2 py-1.5 text-left text-[11px] text-danger hover:bg-danger/10"
+                          >
+                            Delete album
+                          </button>
+                        ) : null}
+                      </div>
+                    ) : null}
                   </li>
                 );
               })}
@@ -172,18 +273,6 @@ export function SourceList({
       </div>
 
       <div className="mt-auto flex gap-1 border-t border-line p-1.5">
-        <button
-          type="button"
-          onClick={onAddFolder}
-          aria-disabled={importsLocked || undefined}
-          title={importsLocked ? "Trial ended — imports are locked" : undefined}
-          className={`flex flex-1 items-center justify-center gap-1 rounded-lg px-1.5 py-1.5 text-[11px] hover:bg-raised ${
-            importsLocked ? "text-mute opacity-50" : "text-foam"
-          }`}
-        >
-          <PlusIcon />
-          Add
-        </button>
         <button
           type="button"
           onClick={onRescan}
@@ -450,14 +539,6 @@ function DriveIcon() {
     <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden className="text-foam">
       <rect x="2" y="4" width="12" height="8" rx="1.5" stroke="currentColor" strokeWidth="1.4" />
       <circle cx="11" cy="8" r="0.9" fill="currentColor" />
-    </svg>
-  );
-}
-
-function PlusIcon() {
-  return (
-    <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden>
-      <path d="M6 2v8M2 6h8" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
     </svg>
   );
 }

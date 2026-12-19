@@ -50,6 +50,9 @@ import {
   albumMediaIds,
   createAlbum,
   addToAlbum,
+  renameAlbum,
+  deleteAlbum,
+  removeFromAlbum,
   exportMedia,
   writeBytes,
   listAlbums,
@@ -379,6 +382,10 @@ export function Workspace() {
   // The lightbox filmstrip is the whole current pool in view order — a standard
   // strip across every frame, not just those sharing a capture-time burst.
   const lightboxStrip = lightboxPool;
+  const activeAlbumId = filters.reduce<number | null>(
+    (found, entry) => (entry.kind === "album" ? entry.albumId : found),
+    null,
+  );
   const comparePair: [StudioItem | null, StudioItem | null] = [
     items.find((item) => item.id === selectedIds[0]) ?? null,
     items.find((item) => item.id === selectedIds[1]) ?? null,
@@ -1458,6 +1465,7 @@ export function Workspace() {
     setItems((current) => current.filter((item) => !drop.has(item.id)));
     setSelectedIds([]);
     setPrimaryId((current) => (current && drop.has(current) ? null : current));
+    void refreshSources();
   }
 
   async function deleteSelected() {
@@ -1479,6 +1487,7 @@ export function Workspace() {
       setItems((current) => current.filter((item) => !removed.has(item.id)));
       setSelectedIds([]);
       setPrimaryId((current) => (current && removed.has(current) ? null : current));
+      void refreshSources();
     } catch (error) {
       setTelemetry((current) => ({ ...current, scanLabel: errorMessage(error) }));
     }
@@ -1660,6 +1669,69 @@ export function Workspace() {
           ? `Added ${added} ${added === 1 ? "frame" : "frames"} to ${album?.name ?? "album"}`
           : `Already in ${album?.name ?? "album"}`,
       );
+    } catch (error) {
+      reportError(error);
+    }
+  }
+
+  async function handleRenameAlbum(album: AlbumRecord, name: string) {
+    if (!desktopBridgeAvailable()) return;
+    try {
+      const renamed = await renameAlbum(album.id, name);
+      setAlbums((current) =>
+        current
+          .map((entry) => (entry.id === album.id ? renamed : entry))
+          .sort((left, right) => left.name.localeCompare(right.name)),
+      );
+      setFilters((current) =>
+        current.map((entry) =>
+          entry.kind === "album" && entry.albumId === album.id ? { ...entry, label: renamed.name } : entry,
+        ),
+      );
+      setToast(`Renamed to “${renamed.name}”`);
+    } catch (error) {
+      reportError(error);
+    }
+  }
+
+  async function handleDeleteAlbum(album: AlbumRecord) {
+    if (!desktopBridgeAvailable()) return;
+    if (!window.confirm(`Delete the album “${album.name}”? The photos stay in your library.`)) return;
+    try {
+      await deleteAlbum(album.id);
+      setAlbums((current) => current.filter((entry) => entry.id !== album.id));
+      setFilters((current) =>
+        current.filter((entry) => !(entry.kind === "album" && entry.albumId === album.id)),
+      );
+      setToast(`Deleted album “${album.name}”`);
+    } catch (error) {
+      reportError(error);
+    }
+  }
+
+  async function handleRemoveFromAlbum(albumId: number) {
+    if (!desktopBridgeAvailable()) return;
+    const mediaIds = selectedIds
+      .map((id) => numericSuffix(id, "library-"))
+      .filter((id): id is number => id != null);
+    if (mediaIds.length === 0) return;
+    try {
+      const removed = await removeFromAlbum(albumId, mediaIds);
+      const drop = new Set(mediaIds.map((id) => `library-${id}`));
+      setFilters((current) =>
+        current.map((entry) =>
+          entry.kind === "album" && entry.albumId === albumId
+            ? { ...entry, ids: entry.ids.filter((id) => !drop.has(id)) }
+            : entry,
+        ),
+      );
+      setAlbums((current) =>
+        current.map((entry) =>
+          entry.id === albumId ? { ...entry, count: Math.max(0, entry.count - removed) } : entry,
+        ),
+      );
+      setSelectedIds([]);
+      setToast(removed > 0 ? `Removed ${removed} from the album` : "Not in this album");
     } catch (error) {
       reportError(error);
     }
@@ -2046,7 +2118,6 @@ export function Workspace() {
                   setTelemetry((current) => ({ ...current, scanLabel: errorMessage(error) }));
                 });
             }}
-            onAddFolder={() => void browseFolders()}
             importsLocked={locked}
             onRevealFolder={(path) => {
               if (!desktopBridgeAvailable()) return;
@@ -2083,6 +2154,8 @@ export function Workspace() {
             }}
             onOpenAlbum={(album) => void openAlbum(album)}
             onCreateAlbum={desktop ? (name) => void handleCreateAlbum(name) : undefined}
+            onRenameAlbum={desktop ? (album, name) => void handleRenameAlbum(album, name) : undefined}
+            onDeleteAlbum={desktop ? (album) => void handleDeleteAlbum(album) : undefined}
           />
         ) : null}
         {preset === "compare" ? (
@@ -2214,6 +2287,7 @@ export function Workspace() {
           canDelete={desktopBridgeAvailable() && items.some((item) => selectedSet.has(item.id) && item.sourcePath)}
           albums={albums}
           onAddToAlbum={desktop ? (albumId) => void handleAddToAlbum(albumId) : undefined}
+          onRemoveFromAlbum={activeAlbumId != null ? () => void handleRemoveFromAlbum(activeAlbumId) : undefined}
           onRotate={() => selectedIds.forEach((id) => rotateItem(id))}
           onExport={() => void exportCopies()}
           canEdit={items.some((item) => selectedSet.has(item.id) && item.originalOnline)}

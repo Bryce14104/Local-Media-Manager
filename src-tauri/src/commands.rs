@@ -366,6 +366,29 @@ pub fn album_media_ids(album_id: i64, state: State<'_, Library>) -> Result<Vec<i
 }
 
 #[tauri::command]
+pub fn rename_album(
+    album_id: i64,
+    name: String,
+    state: State<'_, Library>,
+) -> Result<crate::models::AlbumRecord, String> {
+    state.rename_album(album_id, &name).map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub fn delete_album(album_id: i64, state: State<'_, Library>) -> Result<usize, String> {
+    state.delete_album(album_id).map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub fn remove_from_album(
+    album_id: i64,
+    media_ids: Vec<i64>,
+    state: State<'_, Library>,
+) -> Result<usize, String> {
+    state.remove_from_album(album_id, &media_ids).map_err(|err| err.to_string())
+}
+
+#[tauri::command]
 pub fn reveal_path(path: String) -> Result<(), String> {
     tauri_plugin_opener::reveal_item_in_dir(Path::new(&path)).map_err(|err| err.to_string())
 }

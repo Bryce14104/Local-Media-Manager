@@ -6,6 +6,7 @@ type SelectionBarProps = {
   canEdit: boolean;
   albums?: AlbumRecord[];
   onAddToAlbum?: (albumId: number) => void;
+  onRemoveFromAlbum?: () => void;
   onRotate: () => void;
   onExport: () => void;
   onBatchEdit: () => void;
@@ -23,6 +24,7 @@ export function SelectionBar({
   canEdit,
   albums = [],
   onAddToAlbum,
+  onRemoveFromAlbum,
   onRotate,
   onExport,
   onBatchEdit,
@@ -75,6 +77,9 @@ export function SelectionBar({
               ))}
             </select>
           </label>
+        ) : null}
+        {onRemoveFromAlbum ? (
+          <Action label="Remove from album" hint="Take out of this album" onClick={onRemoveFromAlbum} />
         ) : null}
         <Action label="Export" hint="Copy files out" onClick={onExport} />
         <Action label="Rotate" hint="Turn 90°" onClick={onRotate} />

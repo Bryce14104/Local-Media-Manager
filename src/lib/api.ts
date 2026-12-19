@@ -211,6 +211,21 @@ export async function albumMediaIds(albumId: number): Promise<number[]> {
   return invoke<number[]>("album_media_ids", { albumId });
 }
 
+export async function renameAlbum(albumId: number, name: string): Promise<AlbumRecord> {
+  assertBridge();
+  return invoke<AlbumRecord>("rename_album", { albumId, name });
+}
+
+export async function deleteAlbum(albumId: number): Promise<number> {
+  assertBridge();
+  return invoke<number>("delete_album", { albumId });
+}
+
+export async function removeFromAlbum(albumId: number, mediaIds: number[]): Promise<number> {
+  assertBridge();
+  return invoke<number>("remove_from_album", { albumId, mediaIds });
+}
+
 export async function revealPath(path: string): Promise<void> {
   assertBridge();
   return invoke("reveal_path", { path });

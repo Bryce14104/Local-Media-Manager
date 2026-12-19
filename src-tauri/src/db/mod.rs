@@ -988,6 +988,52 @@ impl Library {
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
+    pub fn rename_album(&self, album_id: i64, name: &str) -> Result<AlbumRecord, DbError> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err(DbError::InvalidAlbumName);
+        }
+        let conn = self.lock()?;
+        conn.execute(
+            "UPDATE albums SET name = ?2 WHERE id = ?1",
+            params![album_id, trimmed],
+        )?;
+        let count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM album_members WHERE album_id = ?1",
+            params![album_id],
+            |row| row.get(0),
+        )?;
+        Ok(AlbumRecord {
+            id: album_id,
+            name: trimmed.to_string(),
+            count,
+        })
+    }
+
+    pub fn delete_album(&self, album_id: i64) -> Result<usize, DbError> {
+        let mut state = self.lock()?;
+        let tx = state.conn.transaction()?;
+        tx.execute("DELETE FROM album_members WHERE album_id = ?1", params![album_id])?;
+        let removed = tx.execute("DELETE FROM albums WHERE id = ?1", params![album_id])?;
+        tx.commit()?;
+        Ok(removed)
+    }
+
+    pub fn remove_from_album(&self, album_id: i64, media_ids: &[i64]) -> Result<usize, DbError> {
+        let mut state = self.lock()?;
+        let tx = state.conn.transaction()?;
+        let mut changed = 0;
+        {
+            let mut stmt =
+                tx.prepare("DELETE FROM album_members WHERE album_id = ?1 AND media_id = ?2")?;
+            for media_id in media_ids {
+                changed += stmt.execute(params![album_id, media_id])?;
+            }
+        }
+        tx.commit()?;
+        Ok(changed)
+    }
+
     pub fn copy_originals(&self, paths: &[String], destination: &str) -> Result<usize, DbError> {
         let dest = Path::new(destination);
         std::fs::create_dir_all(dest)?;
@@ -2032,6 +2078,14 @@ mod tests {
         let album = library.create_album("Keepers").unwrap();
         library.add_to_album(album.id, &[record.id]).unwrap();
         assert_eq!(library.album_media_ids(album.id).unwrap(), vec![record.id]);
+        let renamed = library.rename_album(album.id, "Best").unwrap();
+        assert_eq!(renamed.name, "Best");
+        assert_eq!(renamed.count, 1);
+        assert_eq!(library.list_albums().unwrap()[0].name, "Best");
+        assert_eq!(library.remove_from_album(album.id, &[record.id]).unwrap(), 1);
+        assert!(library.album_media_ids(album.id).unwrap().is_empty());
+        assert_eq!(library.delete_album(album.id).unwrap(), 1);
+        assert!(library.list_albums().unwrap().is_empty());
         let source = dir.path().join("a.jpg");
         std::fs::write(&source, b"jpg").unwrap();
         library
