@@ -452,8 +452,7 @@ function LicencePanel({
             </p>
             {entitlement.activations_limit != null ? (
               <p>
-                <span className="text-mute">Seats</span> · {entitlement.activations_used ?? "?"} of{" "}
-                {entitlement.activations_limit}
+                <span className="text-mute">Seat limit</span> · {entitlement.activations_limit}
               </p>
             ) : null}
           </div>
