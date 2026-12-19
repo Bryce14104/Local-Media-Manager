@@ -7,6 +7,7 @@ export const DEFAULT_SETTINGS: Settings = {
   preview_jpeg_quality: 80,
   vision_threads: null,
   vision_model: "fast",
+  use_gpu: false,
 };
 
 export const PREVIEW_PRESETS = [

@@ -718,6 +718,13 @@ function VisionModelCard({ settings, onSettings }: { settings: Settings; onSetti
         Switching clears the stored vectors and re-indexes in the background — search keeps working on what is already
         indexed.
       </p>
+      <div className="mt-2 border-t border-line pt-2">
+        <PrefToggle
+          label="Use GPU acceleration (Apple Neural Engine / GPU)"
+          checked={settings.use_gpu}
+          onChange={(value) => onSettings({ ...settings, use_gpu: value })}
+        />
+      </div>
     </PrefCard>
   );
 }

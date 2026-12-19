@@ -1,6 +1,7 @@
 //! SigLIP-base (patch16-224) for tags and search. Runs on-device via ONNX.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::sync::{Mutex, OnceLock};
 
 use image::imageops::FilterType;
@@ -129,11 +130,22 @@ pub struct ClipTag {
     pub score: f32,
 }
 
-static SHARED: Mutex<Option<(usize, &'static str, Clip)>> = Mutex::new(None);
+static SHARED: Mutex<Option<(usize, &'static str, bool, Clip)>> = Mutex::new(None);
 static MODELS_DIR: OnceLock<PathBuf> = OnceLock::new();
+static GPU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub fn set_models_dir(dir: PathBuf) {
     let _ = MODELS_DIR.set(dir);
+}
+
+/// Toggle GPU offload (CoreML on Apple Silicon). The engine reloads when it
+/// changes; an unsupported provider falls back to CPU per-session.
+pub fn apply_gpu(enabled: bool) {
+    GPU.store(enabled, Ordering::Relaxed);
+}
+
+fn gpu_enabled() -> bool {
+    GPU.load(Ordering::Relaxed)
 }
 
 pub fn with_engine<T>(
@@ -141,14 +153,17 @@ pub fn with_engine<T>(
     op: impl FnOnce(&mut Clip) -> Result<T, VisionError>,
 ) -> Result<T, VisionError> {
     let model = active_model();
+    let gpu = gpu_enabled();
     let mut guard = SHARED.lock().unwrap_or_else(|err| err.into_inner());
     if guard
         .as_ref()
-        .is_none_or(|(current_threads, current_id, _)| *current_threads != threads || *current_id != model.id)
+        .is_none_or(|(current_threads, current_id, current_gpu, _)| {
+            *current_threads != threads || *current_id != model.id || *current_gpu != gpu
+        })
     {
-        *guard = Some((threads, model.id, load(threads)?));
+        *guard = Some((threads, model.id, gpu, load(threads)?));
     }
-    op(&mut guard.as_mut().expect("clip engine").2)
+    op(&mut guard.as_mut().expect("clip engine").3)
 }
 
 pub fn load(threads: usize) -> Result<Clip, VisionError> {
@@ -423,10 +438,34 @@ fn session(
     if !path.is_file() {
         return Err(VisionError::MissingModel(path.display().to_string()));
     }
-    Ok(Session::builder(environment)?
-        .with_intra_threads(threads)
-        .map_err(ort::Error::from)?
-        .commit_from_file(path)?)
+    match build_session(environment, &path, threads, gpu_enabled()) {
+        Ok(session) => Ok(session),
+        Err(error) => {
+            if gpu_enabled() {
+                eprintln!("shelf index: GPU offload unavailable ({error}); falling back to CPU");
+                build_session(environment, &path, threads, false).map_err(VisionError::from)
+            } else {
+                Err(error.into())
+            }
+        }
+    }
+}
+
+fn build_session(
+    environment: &ort::environment::Environment,
+    path: &Path,
+    threads: usize,
+    use_gpu: bool,
+) -> Result<Session, ort::Error> {
+    let builder = Session::builder(environment)?.with_intra_threads(threads)?;
+    let mut builder = if use_gpu {
+        builder.with_execution_providers([ort::ep::CoreML::default()
+            .with_model_format(ort::ep::coreml::ModelFormat::MLProgram)
+            .build()])?
+    } else {
+        builder
+    };
+    builder.commit_from_file(path)
 }
 
 fn model_dirs() -> Vec<PathBuf> {

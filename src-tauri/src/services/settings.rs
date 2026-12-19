@@ -23,6 +23,8 @@ pub struct Settings {
     pub vision_threads: Option<usize>,
     /// Vision model tier: "fast" (SigLIP-base) or "best" (SigLIP-large).
     pub vision_model: String,
+    /// Offload the vision model to the GPU (CoreML on Apple Silicon).
+    pub use_gpu: bool,
 }
 
 impl Default for Settings {
@@ -34,6 +36,7 @@ impl Default for Settings {
             preview_jpeg_quality: 80,
             vision_threads: None,
             vision_model: "fast".into(),
+            use_gpu: false,
         }
     }
 }
@@ -79,4 +82,5 @@ pub fn apply(settings: &Settings) {
     super::thumbs::apply_quality(settings.preview_max_edge, settings.preview_jpeg_quality);
     super::vision::apply_threads(settings.vision_threads);
     super::clip::set_active_model(super::clip::spec_for(&settings.vision_model));
+    super::clip::apply_gpu(settings.use_gpu);
 }

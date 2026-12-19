@@ -185,6 +185,7 @@ export type Settings = {
   preview_jpeg_quality: number;
   vision_threads: number | null;
   vision_model: string;
+  use_gpu: boolean;
 };
 
 export type VisionModelInfo = {
