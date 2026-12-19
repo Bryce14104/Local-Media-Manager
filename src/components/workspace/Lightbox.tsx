@@ -87,6 +87,8 @@ export function Lightbox({
   const [slideshow, setSlideshow] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const settingsRef = useRef<HTMLDivElement>(null);
+  const [videoEl, setVideoEl] = useState<HTMLVideoElement | null>(null);
+  const [videoState, setVideoState] = useState({ playing: false, current: 0, duration: 0, muted: false });
 
   useEffect(() => {
     closeRef.current?.focus();
@@ -101,6 +103,24 @@ export function Lightbox({
   useEffect(() => {
     if (autoPlay) setSlideshow(true);
   }, [autoPlay]);
+
+  // Keep the transport row in step with the playing element.
+  useEffect(() => {
+    if (!videoEl) return;
+    const sync = () =>
+      setVideoState({
+        playing: !videoEl.paused && !videoEl.ended,
+        current: videoEl.currentTime || 0,
+        duration: Number.isFinite(videoEl.duration) ? videoEl.duration : 0,
+        muted: videoEl.muted,
+      });
+    sync();
+    const events = ["timeupdate", "play", "pause", "ended", "volumechange", "loadedmetadata", "seeked"] as const;
+    for (const name of events) videoEl.addEventListener(name, sync);
+    return () => {
+      for (const name of events) videoEl.removeEventListener(name, sync);
+    };
+  }, [videoEl]);
 
   useEffect(() => {
     if (!showSettings) return;
@@ -267,6 +287,15 @@ export function Lightbox({
   const atEnd = index >= count - 1;
   const clip = item.format === "video";
 
+  function toggleVideoTransport(el: HTMLVideoElement) {
+    if (el.paused || el.ended) {
+      el.muted = false;
+      void el.play().catch(() => undefined);
+    } else {
+      el.pause();
+    }
+  }
+
   async function toggleFullscreen() {
     const node = rootRef.current;
     if (!node) return;
@@ -371,6 +400,7 @@ export function Lightbox({
             playback="play"
             quality={item.originalOnline || immersive || zoom > 1.05 ? "full" : "proxy"}
             onSize={(nextWidth, nextHeight) => setNatural({ width: nextWidth, height: nextHeight })}
+            onVideo={setVideoEl}
           />
         </div>
       </div>
@@ -533,6 +563,32 @@ export function Lightbox({
               active={zoom > 1.05}
             >
               1:1
+            </Hud>
+          </div>
+        ) : null}
+        {videoEl ? (
+          <div className="pointer-events-auto mb-2 flex items-center justify-center gap-3">
+            <Hud onClick={() => toggleVideoTransport(videoEl)}>{videoState.playing ? "Pause" : "Play"}</Hud>
+            <span className="w-11 text-right font-mono text-[11px] text-white/70">{formatClock(videoState.current)}</span>
+            <input
+              type="range"
+              min={0}
+              max={Math.max(0.1, videoState.duration)}
+              step={0.05}
+              value={Math.min(videoState.current, videoState.duration || 0)}
+              onChange={(event) => {
+                videoEl.currentTime = Number(event.currentTarget.value);
+              }}
+              aria-label="Seek"
+              className="h-1 w-52 accent-teal"
+            />
+            <span className="w-11 font-mono text-[11px] text-white/70">{formatClock(videoState.duration)}</span>
+            <Hud
+              onClick={() => {
+                videoEl.muted = !videoEl.muted;
+              }}
+            >
+              {videoState.muted ? "Unmute" : "Mute"}
             </Hud>
           </div>
         ) : null}
@@ -802,4 +858,12 @@ function formatCapture(value: string): string {
   const millis = Date.parse(value);
   if (Number.isNaN(millis) || millis <= 0) return "Undated";
   return formatTimestamp(Math.floor(millis / 1000));
+}
+
+function formatClock(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return "0:00";
+  const total = Math.floor(seconds);
+  const minutes = Math.floor(total / 60);
+  const remainder = total % 60;
+  return `${minutes}:${String(remainder).padStart(2, "0")}`;
 }

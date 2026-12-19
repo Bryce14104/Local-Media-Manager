@@ -11,6 +11,7 @@ type ProgressiveMediaProps = {
   quality?: "proxy" | "full";
   className?: string;
   onSize?: (width: number, height: number) => void;
+  onVideo?: (element: HTMLVideoElement | null) => void;
 };
 
 type Layer = {
@@ -30,6 +31,7 @@ export function ProgressiveMedia({
   quality = "proxy",
   className,
   onSize,
+  onVideo,
 }: ProgressiveMediaProps) {
   const stillSrc = item.proxyUrl ?? item.previewUrl ?? null;
   const wantsVideo = item.format === "video";
@@ -50,6 +52,8 @@ export function ProgressiveMedia({
   const incoming = useRef(0);
   const onSizeRef = useRef(onSize);
   onSizeRef.current = onSize;
+  const onVideoRef = useRef(onVideo);
+  onVideoRef.current = onVideo;
 
   // Videos play the real file (native frame rate) when its drive is online, and
   // fall back to the 3 fps on-disk proxy if the codec isn't decodable here. On
@@ -134,6 +138,15 @@ export function ProgressiveMedia({
       cancel = true;
     };
   }, [item.id, activeVideoHref, activeVideoFile, wantsVideo]);
+
+  // Hand the live <video> up so the lightbox chrome can render its own transport
+  // controls (native ones land under the header and are unreadable).
+  useEffect(() => {
+    onVideoRef.current?.(videoRef.current);
+    return () => {
+      onVideoRef.current?.(null);
+    };
+  }, [blobSrc]);
 
   useEffect(() => {
     if (!fullSrc || fullSrc === layer?.still) {
@@ -236,7 +249,6 @@ export function ProgressiveMedia({
               src={blobSrc}
               playsInline
               preload="auto"
-              controls={showingVideo}
               className={`absolute inset-0 ${fitClass} ${showingVideo ? "opacity-100" : "opacity-0"}`}
               onLoadedMetadata={(event) => onSize?.(event.currentTarget.videoWidth, event.currentTarget.videoHeight)}
               onError={() => {
