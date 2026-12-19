@@ -481,8 +481,11 @@ fn build_session(
 ) -> Result<Session, ort::Error> {
     let builder = Session::builder(environment)?.with_intra_threads(threads)?;
     let mut builder = if use_gpu {
+        // NeuralNetwork (not MLProgram): MLProgram fails to compile the
+        // quantized vision graph on macOS (MLModel error -14), NeuralNetwork
+        // loads it fine and still runs on the Neural Engine / GPU.
         builder.with_execution_providers([ort::ep::CoreML::default()
-            .with_model_format(ort::ep::coreml::ModelFormat::MLProgram)
+            .with_model_format(ort::ep::coreml::ModelFormat::NeuralNetwork)
             .build()])?
     } else {
         builder
@@ -853,5 +856,37 @@ mod tests {
         assert!(!ids.get_ids().is_empty());
         assert!(ids.get_ids().len() <= spec.context);
         assert!(ids.get_ids().iter().all(|id| *id < 32_000));
+    }
+
+    #[test]
+    #[ignore = "CoreML capability probe; run manually with --ignored"]
+    fn probe_coreml_variants() {
+        use ort::ep::coreml::ModelFormat;
+        let spec = &FAST_MODEL;
+        ensure_file(spec.vision_file, spec.vision_url, spec.vision_sha256).unwrap();
+        ensure_file(spec.text_file, spec.text_url, spec.text_sha256).unwrap();
+        let environment = environment().unwrap();
+        for file in [spec.vision_file, spec.text_file] {
+            let path = model_path(file);
+            for (label, format, static_shapes) in [
+                ("mlprogram", ModelFormat::MLProgram, false),
+                ("neuralnetwork", ModelFormat::NeuralNetwork, false),
+                ("mlprogram+static", ModelFormat::MLProgram, true),
+                ("neuralnetwork+static", ModelFormat::NeuralNetwork, true),
+            ] {
+                let run = || -> Result<Session, ort::Error> {
+                    let provider = ort::ep::CoreML::default()
+                        .with_model_format(format)
+                        .with_static_input_shapes(static_shapes)
+                        .build();
+                    let builder = Session::builder(environment)?.with_intra_threads(2)?;
+                    builder.with_execution_providers([provider])?.commit_from_file(&path)
+                };
+                match run() {
+                    Ok(_) => eprintln!("CORE-PROBE {file} {label}: OK"),
+                    Err(err) => eprintln!("CORE-PROBE {file} {label}: FAIL {err}"),
+                }
+            }
+        }
     }
 }
