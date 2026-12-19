@@ -181,6 +181,26 @@ export function suggestions(query: string, items: StudioItem[], aiSearch = true)
     if (score > 0) ranked.push({ score, suggestion: idea.suggestion });
   }
 
+  // What the library actually contains: tags with counts, so a partial word
+  // ("c") suggests the strongest matches and how many photos each covers.
+  subjectCounts(items)
+    .map((entry) => ({ entry, score: matchScore(entry.label, needle) }))
+    .filter((row) => row.score > 0)
+    .sort((left, right) => right.score - left.score || right.entry.count - left.entry.count)
+    .slice(0, 5)
+    .forEach((row) => {
+      ranked.push({
+        score: 4 + row.score,
+        suggestion: {
+          id: `subject-${row.entry.label.toLowerCase()}`,
+          type: "filters",
+          filters: [{ kind: "subject", value: row.entry.label }],
+          label: row.entry.label,
+          hint: `${row.entry.count} ${row.entry.count === 1 ? "photo" : "photos"}`,
+        },
+      });
+    });
+
   ranked.sort((left, right) => right.score - left.score);
   const list = ranked.map((entry) => entry.suggestion).slice(0, 8);
   const parsed = parseSearch(trimmed, items, aiSearch);
@@ -562,6 +582,23 @@ function filterKey(filter: Filter): string {
 
 function subjectLabels(items: StudioItem[]): string[] {
   return [...new Set(items.flatMap((item) => item.subjects.map((tag) => tag.label.toLowerCase())))];
+}
+
+function subjectCounts(items: StudioItem[]): { label: string; count: number }[] {
+  const counts = new Map<string, { label: string; count: number }>();
+  for (const item of items) {
+    const seen = new Set<string>();
+    for (const tag of item.subjects) {
+      const label = tag.label.trim();
+      const key = label.toLowerCase();
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      const entry = counts.get(key) ?? { label, count: 0 };
+      entry.count += 1;
+      counts.set(key, entry);
+    }
+  }
+  return [...counts.values()];
 }
 
 function wordForms(word: string): string[] {

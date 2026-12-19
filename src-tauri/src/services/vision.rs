@@ -5,6 +5,7 @@
 //! beach, water, and lighthouse. Drone comes from the camera name. Weights
 //! stay on this machine after the first download.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -26,13 +27,18 @@ use super::vocab::{
 const _: () = assert!(CONCEPTS.len() == crate::models::VISUAL_CONCEPTS);
 const _: () = assert!(crate::models::VISUAL_EMBEDDING_FLOATS == crate::models::CLIP_DIM);
 
-/// Adaptive search cut: keep hits within this margin of the best score, so a
-/// strong query is never silently empty and a weak one stays clean.
+/// Adaptive search cut: keep hits within this margin of the best visual score,
+/// so a strong query is never silently empty and a weak one stays clean.
 const SEARCH_MARGIN: f32 = 0.03;
-/// Absolute floor so a weak query never floods the grid.
-const SEARCH_FLOOR: f32 = 0.02;
+/// Absolute floor. Kept at zero because the model's cosines sit near zero; a
+/// positive floor silently dropped good queries ("ocean").
+const SEARCH_FLOOR: f32 = 0.0;
 /// Most hits to return for one query.
 const SEARCH_LIMIT: usize = 500;
+/// Score bonus when a query word is already a tag on the frame.
+const TAG_EXACT_BONUS: f32 = 1.0;
+/// Score bonus for a partial tag match.
+const TAG_PARTIAL_BONUS: f32 = 0.4;
 
 #[derive(Debug, Error)]
 pub enum VisionError {
@@ -226,8 +232,22 @@ pub fn search_embeddings(library: &Library, query: &str) -> Result<Vec<AiSearchH
     Engine::load(worker_threads())?;
     let query_vec = clip_engine(|clip| clip.query_vector(query))?;
     let rewritten = super::clip::rewrite_query(query);
+    let terms = search_terms(query);
+
+    // Tags already stored for each frame, so a word that is a tag ("ocean",
+    // "lighthouse") matches directly instead of relying on the embedding alone.
+    let mut tags_by_media: HashMap<i64, Vec<String>> = HashMap::new();
+    if let Ok(snapshot) = library.insights() {
+        for label in snapshot.labels {
+            tags_by_media
+                .entry(label.media_id)
+                .or_default()
+                .push(label.label.to_ascii_lowercase());
+        }
+    }
+
     let rows = library.visual_embeddings()?;
-    let mut scored: Vec<(i64, String, f32)> = Vec::with_capacity(rows.len());
+    let mut scored: Vec<(i64, String, f32, f32)> = Vec::with_capacity(rows.len());
     for (media_id, path, embedding) in &rows {
         if embedding.len() != crate::models::VISUAL_EMBEDDING_FLOATS {
             eprintln!(
@@ -238,24 +258,25 @@ pub fn search_embeddings(library: &Library, query: &str) -> Result<Vec<AiSearchH
             );
             continue;
         }
-        scored.push((*media_id, path.clone(), super::clip::cosine(embedding, &query_vec)));
+        let visual = super::clip::cosine(embedding, &query_vec);
+        let tag = tag_affinity(&terms, tags_by_media.get(media_id));
+        scored.push((*media_id, path.clone(), visual, tag));
     }
-    scored.sort_by(|left, right| right.2.partial_cmp(&left.2).unwrap_or(std::cmp::Ordering::Equal));
 
-    // Adaptive cutoff: keep the strongest cluster rather than a fixed cosine, so
-    // a good query is never silently empty and a weak query stays clean.
-    let best = scored.first().map(|row| row.2).unwrap_or(f32::NEG_INFINITY);
+    // Cutoff follows the visual cluster; a tag match is always kept regardless.
+    let best = scored.iter().map(|row| row.2).fold(f32::NEG_INFINITY, f32::max);
     let floor = (best - SEARCH_MARGIN).max(SEARCH_FLOOR);
     let mut hits: Vec<AiSearchHit> = scored
         .into_iter()
-        .filter(|(_, _, score)| *score >= floor)
-        .map(|(media_id, path, score)| AiSearchHit {
+        .filter(|(_, _, visual, tag)| *tag > 0.0 || *visual >= floor)
+        .map(|(media_id, path, visual, tag)| AiSearchHit {
             media_id,
             path,
-            score,
+            score: visual + tag,
             label: rewritten.clone(),
         })
         .collect();
+    hits.sort_by(|left, right| right.score.partial_cmp(&left.score).unwrap_or(std::cmp::Ordering::Equal));
     hits.truncate(SEARCH_LIMIT);
     eprintln!(
         "shelf search: scored {} embeddings in {} ms, {} matched {query:?}",
@@ -264,6 +285,46 @@ pub fn search_embeddings(library: &Library, query: &str) -> Result<Vec<AiSearchH
         hits.len()
     );
     Ok(hits)
+}
+
+/// Query words plus the canonical concept and its aliases, so "ocean" also
+/// matches a frame tagged "water"/"sea".
+fn search_terms(query: &str) -> Vec<String> {
+    let mut terms: Vec<String> = query
+        .split(|character: char| !character.is_ascii_alphanumeric())
+        .map(|word| word.to_ascii_lowercase())
+        .filter(|word| word.len() >= 2)
+        .collect();
+    let base = terms.clone();
+    for term in &base {
+        if let Some(concept) = super::vocab::concept_for_term(term) {
+            terms.push(concept.to_string());
+            for alias in super::vocab::aliases_for_label(concept) {
+                terms.push((*alias).to_string());
+            }
+        }
+    }
+    terms.sort();
+    terms.dedup();
+    terms
+}
+
+fn tag_affinity(terms: &[String], labels: Option<&Vec<String>>) -> f32 {
+    let Some(labels) = labels else {
+        return 0.0;
+    };
+    let mut best = 0.0_f32;
+    for term in terms {
+        for label in labels {
+            if label == term {
+                return TAG_EXACT_BONUS;
+            }
+            if label.contains(term.as_str()) || term.contains(label.as_str()) {
+                best = best.max(TAG_PARTIAL_BONUS);
+            }
+        }
+    }
+    best
 }
 
 pub fn similar_to(library: &Library, path: &str) -> Result<Vec<AiSearchHit>, VisionError> {
