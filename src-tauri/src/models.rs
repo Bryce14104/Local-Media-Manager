@@ -220,8 +220,8 @@ pub struct LabelRecord {
     pub score: f32,
 }
 
-/// CLIP ViT-B/32 image/text embedding length.
-pub const CLIP_DIM: usize = 512;
+/// SigLIP-base image/text embedding length.
+pub const CLIP_DIM: usize = 768;
 #[cfg(test)]
 pub const IMAGENET_DIM: usize = 1000;
 pub const VISUAL_CONCEPTS: usize = 27;

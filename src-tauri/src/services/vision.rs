@@ -1,6 +1,6 @@
 //! Local subject recognition.
 //!
-//! CLIP ViT-B/32 embeds each still into 512 floats and scores a photographer
+//! SigLIP-base embeds each still into 768 floats and scores a photographer
 //! tag bank plus open-vocabulary search. Color heuristics still add sunset,
 //! beach, water, and lighthouse. Drone comes from the camera name. Weights
 //! stay on this machine after the first download.
@@ -26,6 +26,14 @@ use super::vocab::{
 const _: () = assert!(CONCEPTS.len() == crate::models::VISUAL_CONCEPTS);
 const _: () = assert!(crate::models::VISUAL_EMBEDDING_FLOATS == crate::models::CLIP_DIM);
 
+/// Adaptive search cut: keep hits within this margin of the best score, so a
+/// strong query is never silently empty and a weak one stays clean.
+const SEARCH_MARGIN: f32 = 0.03;
+/// Absolute floor so a weak query never floods the grid.
+const SEARCH_FLOOR: f32 = 0.02;
+/// Most hits to return for one query.
+const SEARCH_LIMIT: usize = 500;
+
 #[derive(Debug, Error)]
 pub enum VisionError {
     #[error("missing vision model at {0}")]
@@ -45,7 +53,7 @@ pub fn warm_vision() -> Result<(), VisionError> {
     let started = std::time::Instant::now();
     Engine::load(threads)?;
     eprintln!(
-        "shelf index: CLIP ViT-B/32 ready in {} ms",
+        "shelf index: SigLIP-base ready in {} ms",
         started.elapsed().as_millis()
     );
     let blank = RgbImage::new(224, 224);
@@ -61,7 +69,7 @@ pub fn warm_vision() -> Result<(), VisionError> {
     }
     let _ = clip_engine(|clip| clip.encode_text("a photo of a dog"))?;
     eprintln!(
-        "shelf index: CLIP image embed ok in {} ms -> {} floats",
+        "shelf index: SigLIP image embed ok in {} ms -> {} floats",
         started.elapsed().as_millis(),
         embedding.len()
     );
@@ -219,11 +227,7 @@ pub fn search_embeddings(library: &Library, query: &str) -> Result<Vec<AiSearchH
     let query_vec = clip_engine(|clip| clip.query_vector(query))?;
     let rewritten = super::clip::rewrite_query(query);
     let rows = library.visual_embeddings()?;
-    eprintln!(
-        "shelf search: CLIP scoring {} embeddings for {query:?} (normalized {rewritten:?})",
-        rows.len()
-    );
-    let mut hits = Vec::new();
+    let mut scored: Vec<(i64, String, f32)> = Vec::with_capacity(rows.len());
     for (media_id, path, embedding) in &rows {
         if embedding.len() != crate::models::VISUAL_EMBEDDING_FLOATS {
             eprintln!(
@@ -234,23 +238,25 @@ pub fn search_embeddings(library: &Library, query: &str) -> Result<Vec<AiSearchH
             );
             continue;
         }
-        let score = super::clip::cosine(embedding, &query_vec);
-        if score < 0.22 {
-            continue;
-        }
-        hits.push(AiSearchHit {
-            media_id: *media_id,
-            path: path.clone(),
+        scored.push((*media_id, path.clone(), super::clip::cosine(embedding, &query_vec)));
+    }
+    scored.sort_by(|left, right| right.2.partial_cmp(&left.2).unwrap_or(std::cmp::Ordering::Equal));
+
+    // Adaptive cutoff: keep the strongest cluster rather than a fixed cosine, so
+    // a good query is never silently empty and a weak query stays clean.
+    let best = scored.first().map(|row| row.2).unwrap_or(f32::NEG_INFINITY);
+    let floor = (best - SEARCH_MARGIN).max(SEARCH_FLOOR);
+    let mut hits: Vec<AiSearchHit> = scored
+        .into_iter()
+        .filter(|(_, _, score)| *score >= floor)
+        .map(|(media_id, path, score)| AiSearchHit {
+            media_id,
+            path,
             score,
             label: rewritten.clone(),
-        });
-    }
-    hits.sort_by(|left, right| {
-        right
-            .score
-            .partial_cmp(&left.score)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
+        })
+        .collect();
+    hits.truncate(SEARCH_LIMIT);
     eprintln!(
         "shelf search: scored {} embeddings in {} ms, {} matched {query:?}",
         rows.len(),
@@ -278,7 +284,7 @@ pub fn similar_to(library: &Library, path: &str) -> Result<Vec<AiSearchHit>, Vis
             continue;
         }
         let score = super::clip::cosine(embedding, probe);
-        if score < 0.28 {
+        if score < 0.15 {
             continue;
         }
         hits.push(AiSearchHit {

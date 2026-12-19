@@ -80,7 +80,7 @@ pub fn run() {
                     }
                 }
             }
-            // CLIP weights download here on first launch if they were not bundled.
+            // Vision weights download here on first launch if they were not bundled.
             // Load them in the background so the window opens immediately.
             services::set_models_dir(cache);
             services::apply_settings(&services::load_settings(&library));

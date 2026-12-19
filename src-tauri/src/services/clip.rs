@@ -1,4 +1,4 @@
-//! CLIP ViT-B/32 for tags and search. Runs on-device via ONNX.
+//! SigLIP-base (patch16-224) for tags and search. Runs on-device via ONNX.
 
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
@@ -14,24 +14,24 @@ use tokenizers::{PaddingDirection, PaddingParams, PaddingStrategy, Tokenizer, Tr
 use super::vocab::{concept_for_term, correct_term};
 use crate::services::vision::VisionError;
 
-const VISION_MODEL: &str = "clip-vision.onnx";
-const TEXT_MODEL: &str = "clip-text.onnx";
-const TOKENIZER_FILE: &str = "tokenizer.json";
-const CONTEXT: usize = 77;
-const PAD_ID: u32 = 49407;
-const CLIP_MEAN: [f32; 3] = [0.48145466, 0.4578275, 0.40821073];
-const CLIP_STD: [f32; 3] = [0.26862954, 0.26130258, 0.27577711];
+const VISION_MODEL: &str = "siglip-vision.onnx";
+const TEXT_MODEL: &str = "siglip-text.onnx";
+const TOKENIZER_FILE: &str = "siglip-tokenizer.json";
+const CONTEXT: usize = 64;
+const PAD_ID: u32 = 1;
+const CLIP_MEAN: [f32; 3] = [0.5, 0.5, 0.5];
+const CLIP_STD: [f32; 3] = [0.5, 0.5, 0.5];
 const TAG_TEMPERATURE: f32 = 100.0;
 
 const VISION_URL: &str =
-    "https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/main/onnx/vision_model_quantized.onnx";
-const VISION_SHA256: &str = "583fd1110a514667812fee7d684952aaf82a99b959760c8d7dca7e0ab9839299";
+    "https://huggingface.co/Xenova/siglip-base-patch16-224/resolve/main/onnx/vision_model_quantized.onnx";
+const VISION_SHA256: &str = "ef14a954f3d57e1806666432bd9785004c1dc27100aa260eee0cb0f10a5de058";
 const TEXT_URL: &str =
-    "https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/main/onnx/text_model_quantized.onnx";
-const TEXT_SHA256: &str = "73baab855d406190da9faa498cfedf65f15cf309f4cc7385b7b032e6d08e5c3a";
+    "https://huggingface.co/Xenova/siglip-base-patch16-224/resolve/main/onnx/text_model_quantized.onnx";
+const TEXT_SHA256: &str = "ad0329b1f35acc66d8953ff2559ce358da8eb0a7011794cf951523d63a4dbce2";
 const TOKENIZER_URL: &str =
-    "https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/main/tokenizer.json";
-const TOKENIZER_SHA256: &str = "f7f3b7af117d467b58374797691a6438d3e6b9e9cef800dfd5dced7f697a90cd";
+    "https://huggingface.co/Xenova/siglip-base-patch16-224/resolve/main/tokenizer.json";
+const TOKENIZER_SHA256: &str = "4a17c975210be5ab4c36b47d8dae4eefb866dbfb1e676e394aad85dc30a3ae08";
 
 pub struct Clip {
     vision: Session,
@@ -84,9 +84,9 @@ pub fn load(threads: usize) -> Result<Clip, VisionError> {
     let tokenizer = load_tokenizer()?;
     let mut clip = Clip {
         vision_in: tensor_name(&vision, true, &["pixel_values"]),
-        vision_out: tensor_name(&vision, false, &["image_embeds"]),
+        vision_out: tensor_name(&vision, false, &["pooler_output"]),
         text_in: tensor_name(&text, true, &["input_ids"]),
-        text_out: tensor_name(&text, false, &["text_embeds"]),
+        text_out: tensor_name(&text, false, &["pooler_output"]),
         vision,
         text,
         tokenizer,
@@ -187,9 +187,9 @@ impl Clip {
     fn build_bank(&mut self) -> Result<Vec<TagVec>, VisionError> {
         let mut bank = Vec::with_capacity(PHOTO_TAGS.len());
         for (kind, label) in PHOTO_TAGS {
-            let article = if starts_with_vowel(label) { "an" } else { "a" };
-            let prompt = format!("a photo of {article} {label}.");
-            let vector = self.encode_text(&prompt)?;
+            // SigLIP scores raw label text best (trained with a sigmoid
+            // per-label head, not contrastive caption templates).
+            let vector = self.encode_text(label)?;
             bank.push(TagVec {
                 kind,
                 label,
@@ -220,7 +220,7 @@ fn load_tokenizer() -> Result<Tokenizer, VisionError> {
         pad_to_multiple_of: None,
         pad_id: PAD_ID,
         pad_type_id: 0,
-        pad_token: "<|endoftext|>".into(),
+        pad_token: "</s>".into(),
     }));
     let _ = tokenizer.with_truncation(Some(TruncationParams {
         max_length: CONTEXT,
@@ -232,15 +232,8 @@ fn load_tokenizer() -> Result<Tokenizer, VisionError> {
 }
 
 fn clip_resize(image: &RgbImage) -> RgbImage {
-    let width = image.width().max(1);
-    let height = image.height().max(1);
-    let scale = 224.0 / width.min(height) as f32;
-    let resized_w = ((width as f32) * scale).round().max(224.0) as u32;
-    let resized_h = ((height as f32) * scale).round().max(224.0) as u32;
-    let resized = image::imageops::resize(image, resized_w, resized_h, FilterType::CatmullRom);
-    let x = resized_w.saturating_sub(224) / 2;
-    let y = resized_h.saturating_sub(224) / 2;
-    image::imageops::crop_imm(&resized, x, y, 224, 224).to_image()
+    // SigLIP resizes straight to 224x224 (no centre crop).
+    image::imageops::resize(image, 224, 224, FilterType::CatmullRom)
 }
 
 fn nchw(image: &RgbImage) -> Array4<f32> {
@@ -300,10 +293,6 @@ fn softmax(logits: &[f32]) -> Vec<f32> {
         }
     }
     out
-}
-
-fn starts_with_vowel(label: &str) -> bool {
-    matches!(label.chars().next(), Some('a' | 'e' | 'i' | 'o' | 'u'))
 }
 
 fn tensor_name(session: &Session, input: bool, preferred: &[&str]) -> String {
@@ -639,11 +628,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tokenizer_matches_clip_special_tokens() {
+    fn tokenizer_encodes_within_the_siglip_context() {
         ensure_file(TOKENIZER_FILE, TOKENIZER_URL, TOKENIZER_SHA256).unwrap();
         let tok = load_tokenizer().unwrap();
         let ids = tok.encode("a photo of a dog", true).unwrap();
-        assert_eq!(ids.get_ids()[0], 49406);
-        assert!(ids.get_ids().contains(&1929));
+        assert!(!ids.get_ids().is_empty());
+        assert!(ids.get_ids().len() <= CONTEXT);
+        assert!(ids.get_ids().iter().all(|id| *id < 32_000));
     }
 }
