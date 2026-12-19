@@ -19,7 +19,7 @@ pub mod volumes;
 
 pub use catalog_control::{begin_job, canceled, request_cancel, set_paused, wait_if_paused};
 pub use clip::set_models_dir;
-pub use clip::{gpu_active, spec_for, BEST_MODEL, FAST_MODEL};
+pub use clip::{gpu_state, spec_for, BEST_MODEL, FAST_MODEL};
 pub use library_ops::{
     clone_virtual, copy_new_from_root, download_originals, eject_volume, export_subclip, export_travel_library,
     fill_video_meta, library_health, preview_import, relink_folder, write_xmp, working_preview, DownloadReport,

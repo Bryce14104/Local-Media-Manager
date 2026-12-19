@@ -659,7 +659,18 @@ pub fn set_settings(
     settings: services::Settings,
     state: State<'_, Library>,
 ) -> Result<services::Settings, String> {
-    services::save_settings(&state, settings)
+    let previous = services::load_settings(&state);
+    let reload_engine =
+        previous.use_gpu != settings.use_gpu || previous.vision_model != settings.vision_model;
+    let saved = services::save_settings(&state, settings)?;
+    if reload_engine {
+        // Rebuild the session so the GPU status reflects the new choice without
+        // waiting for the next search or a restart.
+        async_runtime::spawn_blocking(|| {
+            let _ = services::warm_vision();
+        });
+    }
+    Ok(saved)
 }
 
 /// One selectable on-device vision model, for the Preferences picker.
@@ -711,7 +722,8 @@ pub struct VisionStatus {
     pub model: String,
     pub dim: usize,
     pub gpu_requested: bool,
-    pub gpu_active: bool,
+    /// `None` until the model has loaded; then true (CoreML) or false (CPU).
+    pub gpu_active: Option<bool>,
     pub pending: usize,
 }
 
@@ -727,7 +739,7 @@ pub fn vision_status(state: State<'_, Library>) -> VisionStatus {
         model: spec.id.to_string(),
         dim: spec.dim,
         gpu_requested: settings.use_gpu,
-        gpu_active: services::gpu_active(),
+        gpu_active: services::gpu_state(),
         pending,
     }
 }

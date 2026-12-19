@@ -675,13 +675,23 @@ function VisionModelCard({ settings, onSettings }: { settings: Settings; onSetti
 
   useEffect(() => {
     let cancel = false;
-    void visionStatus()
-      .then((row) => {
-        if (!cancel) setStatus(row);
-      })
-      .catch(() => undefined);
+    let timer: number | undefined;
+    const tick = async () => {
+      try {
+        const row = await visionStatus();
+        if (cancel) return;
+        setStatus(row);
+        if (row.gpuRequested && row.gpuActive == null) {
+          timer = window.setTimeout(() => void tick(), 2000);
+        }
+      } catch {
+        // Not on the desktop bridge, or no library is open.
+      }
+    };
+    void tick();
     return () => {
       cancel = true;
+      if (timer) window.clearTimeout(timer);
     };
   }, [active, settings.use_gpu]);
 
@@ -739,11 +749,13 @@ function VisionModelCard({ settings, onSettings }: { settings: Settings; onSetti
         />
         {status ? (
           <p className="mt-1 text-[11px] text-mute">
-            {status.gpuActive
+            {status.gpuActive === true
               ? "Accelerated — CoreML (Neural Engine / GPU)"
-              : status.gpuRequested
-                ? "CPU — GPU acceleration unavailable on this build"
-                : "CPU"}
+              : !status.gpuRequested
+                ? "CPU"
+                : status.gpuActive == null
+                  ? "Checking GPU…"
+                  : "CPU — GPU acceleration unavailable on this build"}
             {status.pending > 0
               ? ` · re-indexing ${status.pending} ${status.pending === 1 ? "photo" : "photos"}…`
               : ""}

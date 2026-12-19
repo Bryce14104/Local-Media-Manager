@@ -133,22 +133,30 @@ pub struct ClipTag {
 static SHARED: Mutex<Option<(usize, &'static str, bool, Clip)>> = Mutex::new(None);
 static MODELS_DIR: OnceLock<PathBuf> = OnceLock::new();
 static GPU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// True once a session has been built with the CoreML EP without error.
-static GPU_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// 0 = not measured yet, 1 = loaded with CoreML, 2 = fell back to CPU.
+static GPU_STATE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
 pub fn set_models_dir(dir: PathBuf) {
     let _ = MODELS_DIR.set(dir);
 }
 
-/// Whether the last session actually loaded with GPU acceleration.
-pub fn gpu_active() -> bool {
-    GPU_ACTIVE.load(Ordering::Relaxed)
+/// Whether the active session loaded with GPU acceleration. `None` = not
+/// measured yet (the model has not finished loading), so the UI can say
+/// "checking" instead of wrongly claiming GPU is unavailable.
+pub fn gpu_state() -> Option<bool> {
+    match GPU_STATE.load(Ordering::Relaxed) {
+        1 => Some(true),
+        2 => Some(false),
+        _ => None,
+    }
 }
 
 /// Toggle GPU offload (CoreML on Apple Silicon). The engine reloads when it
 /// changes; an unsupported provider falls back to CPU per-session.
 pub fn apply_gpu(enabled: bool) {
     GPU.store(enabled, Ordering::Relaxed);
+    // Re-measure on the next load so the status reflects the new choice.
+    GPU_STATE.store(0, Ordering::Relaxed);
 }
 
 fn gpu_enabled() -> bool {
@@ -449,17 +457,16 @@ fn session(
     match build_session(environment, &path, threads, want_gpu) {
         Ok(session) => {
             if want_gpu {
-                GPU_ACTIVE.store(true, Ordering::Relaxed);
+                GPU_STATE.store(1, Ordering::Relaxed);
             }
             Ok(session)
         }
         Err(error) => {
             if want_gpu {
                 eprintln!("shelf index: GPU offload unavailable ({error}); falling back to CPU");
-                GPU_ACTIVE.store(false, Ordering::Relaxed);
+                GPU_STATE.store(2, Ordering::Relaxed);
                 build_session(environment, &path, threads, false).map_err(VisionError::from)
             } else {
-                GPU_ACTIVE.store(false, Ordering::Relaxed);
                 Err(error.into())
             }
         }
