@@ -60,7 +60,7 @@ pub fn list_media(state: State<'_, Library>) -> Result<Vec<MediaRecord>, String>
 #[tauri::command]
 pub fn list_volumes(state: State<'_, Library>) -> Result<Vec<VolumeRecord>, String> {
     services::sync_volumes(&state);
-    state.list_volumes().map_err(|err| err.to_string())
+    Ok(services::list_volumes_online(&state))
 }
 
 #[tauri::command]

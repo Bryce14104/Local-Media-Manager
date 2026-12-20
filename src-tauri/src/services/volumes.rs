@@ -170,6 +170,13 @@ fn unix_fingerprint(mount: &Path) -> Option<String> {
     if let Some(uuid) = linux_uuid(&mount_str) {
         return Some(format!("uuid:{uuid}"));
     }
+    // macOS: use the real volume UUID. This is essential for removable media
+    // (ExFAT/FAT SD cards store no birth time), where two cards with the same
+    // name would otherwise share the mount-path fallback fingerprint.
+    #[cfg(target_os = "macos")]
+    if let Some(uuid) = macos_uuid(&mount_str) {
+        return Some(format!("uuid:{uuid}"));
+    }
     let created = std::fs::metadata(mount)
         .and_then(|meta| meta.created())
         .ok()
@@ -177,6 +184,34 @@ fn unix_fingerprint(mount: &Path) -> Option<String> {
         .map(|d| d.as_secs())
         .unwrap_or(0);
     Some(format!("mnt:{mount_str}:{created}"))
+}
+
+/// The volume UUID macOS reports for a mount point. Works on ExFAT/FAT, where
+/// `std::fs::metadata(..).created()` returns nothing.
+#[cfg(target_os = "macos")]
+fn macos_uuid(mount: &str) -> Option<String> {
+    let output = std::process::Command::new("diskutil")
+        .args(["info", mount])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    parse_volume_uuid(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// Pull the `Volume UUID:` value out of `diskutil info` output.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn parse_volume_uuid(text: &str) -> Option<String> {
+    for line in text.lines() {
+        if let Some(rest) = line.trim().strip_prefix("Volume UUID:") {
+            let uuid = rest.trim();
+            if !uuid.is_empty() && uuid != "Not applicable" {
+                return Some(uuid.to_string());
+            }
+        }
+    }
+    None
 }
 
 #[cfg(not(windows))]
@@ -323,5 +358,16 @@ mod tests {
         let rel = relative_to(&file, &volume.mount);
         assert!(rel.ends_with("a.jpg"), "{rel}");
         assert!(join_mount(&volume.mount, &rel).ends_with("a.jpg"));
+    }
+
+    #[test]
+    fn parses_volume_uuid_from_diskutil_output() {
+        let sample = "   Device Node:               /dev/disk5s1\n   Volume Name:               SD_Card\n   Volume UUID:               5CED5C43-5F57-37AE-8D2C-8ED6EE4D156A\n   Disk / Partition UUID:     0000\n";
+        assert_eq!(
+            parse_volume_uuid(sample).as_deref(),
+            Some("5CED5C43-5F57-37AE-8D2C-8ED6EE4D156A")
+        );
+        assert_eq!(parse_volume_uuid("   Volume UUID:               Not applicable\n"), None);
+        assert_eq!(parse_volume_uuid("no uuid here"), None);
     }
 }

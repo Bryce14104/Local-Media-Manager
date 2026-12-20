@@ -77,6 +77,8 @@ pub enum ServiceError {
     #[error("choose a folder or some files")]
     Empty,
     #[error("{0}")]
+    Conflict(String),
+    #[error("{0}")]
     Io(#[from] std::io::Error),
 }
 
@@ -355,6 +357,19 @@ fn plan_index(
             library.set_file_path(row.id, &path)?;
         }
     }
+    if let Some(existing) = existing.as_ref()
+        && let Some(other) = existing.volume_id
+        && other != volume_id
+    {
+        let other_fp = library.volume_fingerprint(other)?;
+        if other_fp.as_deref() != Some(volume.fingerprint.as_str()) {
+            // Same absolute path, different physical drive. Never overwrite the
+            // other drive's row — this is what merged two same-named SD cards.
+            return Err(ServiceError::Conflict(format!(
+                "{path} is already catalogued on another drive at the same path — give the two drives different names"
+            )));
+        }
+    }
     if let Some(existing) = existing {
         if existing.volume_id != Some(volume_id) || existing.relative_path.as_deref() != Some(relative.as_str()) {
             library.set_volume(existing.id, volume_id, &relative)?;
@@ -425,12 +440,7 @@ where
     match outcome {
         Ok(notes) => {
             library.mark_concepts_dirty();
-            let by_id: HashMap<i64, VolumeRecord> = library
-                .list_volumes()
-                .unwrap_or_default()
-                .into_iter()
-                .map(|volume| (volume.id, volume))
-                .collect();
+            let by_id = live_volume_map(library);
             for note in notes {
                 match note {
                     Ok(IndexOutcome::Indexed { note, path }) => {
@@ -505,9 +515,42 @@ fn remember_root(library: &Library, root: &Path) {
 }
 
 pub fn hydrate_origins(library: &Library, records: &mut [MediaRecord]) {
-    let volumes = library.list_volumes().unwrap_or_default();
-    let by_id: HashMap<i64, VolumeRecord> = volumes.into_iter().map(|volume| (volume.id, volume)).collect();
+    let by_id = live_volume_map(library);
     hydrate_origins_with_volumes(library, &by_id, records);
+}
+
+/// A volume is "online" only when the drive currently mounted at its path is
+/// the same physical volume (matching fingerprint). Checking that the path is a
+/// directory is not enough: two drives with the same name share the mount path,
+/// so the absent one would otherwise look connected.
+fn volume_is_online(volume: &VolumeRecord) -> bool {
+    let mount = Path::new(&volume.last_mount);
+    mount.is_dir() && volumes::detect(mount).fingerprint == volume.fingerprint
+}
+
+/// Volumes with `online` resolved against the currently mounted fingerprints.
+pub fn list_volumes_online(library: &Library) -> Vec<VolumeRecord> {
+    library
+        .list_volumes()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|mut volume| {
+            volume.online = volume_is_online(&volume);
+            volume
+        })
+        .collect()
+}
+
+fn live_volume_map(library: &Library) -> HashMap<i64, VolumeRecord> {
+    library
+        .list_volumes()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|mut volume| {
+            volume.online = volume_is_online(&volume);
+            (volume.id, volume)
+        })
+        .collect()
 }
 
 fn hydrate_origins_with_volumes(
@@ -605,7 +648,20 @@ pub fn sync_volumes(library: &Library) {
     for volume in known {
         if Path::new(&volume.last_mount).is_dir() {
             let detected = volumes::detect(Path::new(&volume.last_mount));
-            let _ = library.upsert_volume(&detected.fingerprint, &detected.label, &detected.mount);
+            if detected.fingerprint == volume.fingerprint {
+                let _ = library.upsert_volume(&detected.fingerprint, &detected.label, &detected.mount);
+            } else if volume.fingerprint.starts_with("mnt:") {
+                // Upgrade a legacy path-only fingerprint to the real volume UUID
+                // in place, keeping this volume's id and catalog rows.
+                let _ = library.relabel_volume(
+                    volume.id,
+                    &detected.fingerprint,
+                    &detected.label,
+                    &detected.mount,
+                );
+            }
+            // Otherwise a *different* drive is mounted at this path — leave this
+            // volume untouched so its rows are not hijacked.
             continue;
         }
         if let Some(found) = live.iter().find(|item| item.fingerprint == volume.fingerprint) {

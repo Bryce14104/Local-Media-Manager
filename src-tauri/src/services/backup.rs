@@ -74,7 +74,7 @@ pub fn set_destination(library: &Library, path: &str) -> Result<(), String> {
 
 pub fn status(library: &Library) -> BackupStatus {
     let destination = destination(library);
-    let volumes = library.list_volumes().unwrap_or_default();
+    let volumes = super::list_volumes_online(library);
     let rules = library
         .backup_rules()
         .unwrap_or_default()
@@ -159,7 +159,7 @@ where
         .find(|volume| volume.fingerprint == fingerprint)
         .ok_or("That drive is not known to Shelf.")?;
     let mount = PathBuf::from(&volume.last_mount);
-    if !mount.is_dir() {
+    if !mount.is_dir() || volumes::detect(&mount).fingerprint != volume.fingerprint {
         return Err(format!("{} is not connected.", volume.label));
     }
 

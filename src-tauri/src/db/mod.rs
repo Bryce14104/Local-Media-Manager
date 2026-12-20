@@ -690,6 +690,36 @@ impl Library {
         Ok(id)
     }
 
+    /// The stored fingerprint for a volume id, if the volume exists.
+    pub fn volume_fingerprint(&self, id: i64) -> Result<Option<String>, DbError> {
+        let conn = self.lock()?;
+        Ok(conn
+            .query_row("SELECT fingerprint FROM volumes WHERE id = ?1", params![id], |row| {
+                row.get(0)
+            })
+            .optional()?)
+    }
+
+    /// Change a volume's fingerprint in place, keeping its id and catalog rows.
+    /// Used to upgrade a legacy path-only fingerprint to the real volume UUID.
+    pub fn relabel_volume(&self, id: i64, fingerprint: &str, label: &str, mount: &str) -> Result<(), DbError> {
+        let conn = self.lock()?;
+        let taken: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM volumes WHERE fingerprint = ?1 AND id != ?2",
+            params![fingerprint, id],
+            |row| row.get(0),
+        )?;
+        if taken > 0 {
+            // Another volume already owns this fingerprint; leave both alone.
+            return Ok(());
+        }
+        conn.execute(
+            "UPDATE volumes SET fingerprint = ?2, label = ?3, last_mount = ?4, last_seen_at = ?5 WHERE id = ?1",
+            params![id, fingerprint, label, mount, unix_now()],
+        )?;
+        Ok(())
+    }
+
     pub fn find_by_volume_path(&self, volume_id: i64, relative: &str) -> Result<Option<MediaRecord>, DbError> {
         let conn = self.lock()?;
         let db_dir = conn.path.parent().unwrap_or_else(|| Path::new(".")).to_path_buf();
