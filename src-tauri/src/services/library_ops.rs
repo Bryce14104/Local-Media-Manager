@@ -322,14 +322,12 @@ pub fn export_travel_library(
             "Choose a different folder — that one holds the library you currently have open.",
         )));
     }
+    // Never overwrite an existing library file. The active-library check above
+    // already refuses our own; this refuses any other Shelf library too.
     if sqlite.exists() {
-        let _ = std::fs::remove_file(&sqlite);
-    }
-    for suffix in ["-wal", "-shm"] {
-        let sidecar = dest.join(format!("library.sqlite{suffix}"));
-        if sidecar.exists() {
-            let _ = std::fs::remove_file(&sidecar);
-        }
+        return Err(super::ServiceError::Io(std::io::Error::other(
+            "That folder already has a library.sqlite. Choose an empty folder so nothing is overwritten.",
+        )));
     }
     library.vacuum_into(&sqlite)?;
     let packed = Library::open(&sqlite)?;
@@ -348,22 +346,25 @@ pub fn export_travel_library(
         if !source.is_file() {
             continue;
         }
-        let name = source.file_name().unwrap_or_default();
-        let target = previews.join(name);
-        std::fs::copy(source, &target)?;
+        // Prefix every copied preview with the media id so two rows that share a
+        // thumbnail filename never overwrite each other. The stem stays a prefix
+        // of the sidecar names, so `attach_sidecars_batch` still finds them.
+        let source_name = source.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let stem = source.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let unique = format!("{}-{source_name}", record.id);
+        std::fs::copy(source, previews.join(&unique))?;
         copied += 1;
-        if let Some(stem) = source.file_stem() {
-            let stem = stem.to_string_lossy();
+        if !stem.is_empty() {
             let parent = source.parent().unwrap_or_else(|| Path::new("."));
-            for extra in [format!("{stem}.720.jpg"), format!("{stem}.play.mp4"), format!("{stem}.1080.jpg")] {
-                let extra_src = parent.join(&extra);
+            for suffix in [".720.jpg", ".1080.jpg", ".play.mp4"] {
+                let extra_src = parent.join(format!("{stem}{suffix}"));
                 if extra_src.is_file() {
-                    let _ = std::fs::copy(&extra_src, previews.join(&extra));
+                    let _ = std::fs::copy(&extra_src, previews.join(format!("{}-{stem}{suffix}", record.id)));
                     copied += 1;
                 }
             }
         }
-        let relative_thumb = format!("previews/{}", name.to_string_lossy());
+        let relative_thumb = format!("previews/{unique}");
         packed.rewrite_thumbnail_path(record.id, &relative_thumb)?;
     }
     Ok(TravelReport {
@@ -632,8 +633,13 @@ mod tests {
 
     #[test]
     fn virtual_suffix_is_stripped_for_disk_paths() {
-        assert_eq!(catalog_path("/Volumes/E/roll/a.dng::v99"), "/Volumes/E/roll/a.dng");
+        // Only the generated `::v{stamp}-{seq}-{id}` form is a virtual marker.
+        assert_eq!(catalog_path("/Volumes/E/roll/a.dng::v99-0-12"), "/Volumes/E/roll/a.dng");
         assert_eq!(catalog_path("/Volumes/E/roll/a.dng"), "/Volumes/E/roll/a.dng");
+        // A real filename that happens to contain `::v` is left untouched.
+        assert_eq!(catalog_path("/photos/a::vb.jpg"), "/photos/a::vb.jpg");
+        assert!(!crate::models::is_virtual("/photos/a::vb.jpg"));
+        assert!(crate::models::is_virtual("/Volumes/E/roll/a.dng::v99-0-12"));
     }
 
     #[test]

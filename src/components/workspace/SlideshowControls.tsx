@@ -63,6 +63,7 @@ function Toggle({
         type="button"
         role="switch"
         aria-checked={checked}
+        aria-label={label}
         onClick={() => onChange(!checked)}
         className={`h-6 w-10 rounded-full border ${checked ? "border-teal bg-teal/40" : "border-line bg-studio"}`}
       >

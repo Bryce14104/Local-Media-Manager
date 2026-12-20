@@ -45,6 +45,13 @@ body {
   background: transparent;
 }
 
+.grid-zoom:focus-visible,
+.develop-slider:focus-visible {
+  outline: 2px solid #2ee0c5;
+  outline-offset: 2px;
+  border-radius: 999px;
+}
+
 .grid-zoom::-webkit-slider-runnable-track {
   height: 2px;
   border-radius: 999px;
@@ -161,7 +168,7 @@ body {
   height: 3px;
   border: 0;
   border-radius: 999px;
-  background: #2c3340;
+  background: linear-gradient(to right, #2ee0c5 var(--fill, 50%), #2c3340 var(--fill, 50%));
 }
 
 .develop-slider::-moz-range-thumb {
@@ -182,5 +189,12 @@ body {
   .pipeline-indeterminate {
     animation: none;
     width: 35%;
+  }
+
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
   }
 }

@@ -20,6 +20,7 @@ const HASH_BUFFER: usize = 1024 * 1024;
 /// Photos over this size are fingerprinted from head+tail instead of hashing every byte.
 const FULL_HASH_LIMIT: u64 = 2 * 1024 * 1024;
 const HASH_HEAD: u64 = 1024 * 1024;
+const HASH_MIDDLE: u64 = 1024 * 1024;
 const HASH_TAIL: u64 = 256 * 1024;
 
 #[derive(Debug, Error)]
@@ -141,6 +142,12 @@ pub fn hash_file(path: &Path) -> Result<String, ScanError> {
     hasher.update(b"shelf-fp1");
     hasher.update(len.to_le_bytes());
     hash_reader(path, &mut file, &mut hasher, &mut buffer, HASH_HEAD)?;
+    // A middle sample so two files that share head and tail are still told apart.
+    let middle = HASH_MIDDLE.min(len);
+    let middle_start = (len / 2).saturating_sub(middle / 2);
+    file.seek(SeekFrom::Start(middle_start))
+        .map_err(|source| io_error(path, source))?;
+    hash_reader(path, &mut file, &mut hasher, &mut buffer, middle)?;
     let tail = HASH_TAIL.min(len);
     file.seek(SeekFrom::End(-(tail as i64)))
         .map_err(|source| io_error(path, source))?;

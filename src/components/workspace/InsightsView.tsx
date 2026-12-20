@@ -46,6 +46,7 @@ export function InsightsView({ items, index, pending, onOpen, onShowFrames }: Pr
     return {
       trips: trips.filter((trip) => match(trip.label, trip.summary, trip.items)),
       bursts: presented.bursts.filter((group) => match(group.label, group.summary, group.items)),
+      semantic: presented.semantic.filter((group) => match(group.label, group.summary, group.items)),
       cameras: overview.cameras.filter((bucket) => match(bucket.label, bucket.summary, bucket.items)),
       folders: overview.folders.filter((bucket) => match(bucket.label, bucket.summary, bucket.items)),
       months: overview.months.filter((bucket) => match(bucket.label, bucket.summary, bucket.items)),
@@ -75,6 +76,7 @@ export function InsightsView({ items, index, pending, onOpen, onShowFrames }: Pr
   const visibleCount =
     filtered.trips.length +
     filtered.bursts.length +
+    filtered.semantic.length +
     filtered.cameras.length +
     filtered.folders.length +
     filtered.months.length;
@@ -172,6 +174,23 @@ export function InsightsView({ items, index, pending, onOpen, onShowFrames }: Pr
                           current?.type === "burst" && current.id === group.id ? null : { type: "burst", id: group.id },
                         )
                       }
+                    />
+                  ))}
+                </Row>
+              </Section>
+            ) : null}
+
+            {filtered.semantic.length > 0 ? (
+              <Section title="Scenes" hint="Automatic scene and object groups" count={filtered.semantic.length}>
+                <Row>
+                  {filtered.semantic.map((group) => (
+                    <GroupCard
+                      key={group.id}
+                      pressed={false}
+                      items={group.items}
+                      label={group.label}
+                      summary={group.summary}
+                      onClick={() => onShowFrames(group.items.map((item) => item.id), group.label)}
                     />
                   ))}
                 </Row>

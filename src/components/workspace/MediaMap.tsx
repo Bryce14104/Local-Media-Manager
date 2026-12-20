@@ -151,6 +151,8 @@ export function MediaMap({
   }, [selectingCache]);
 
   const located = useMemo(() => items.filter((item) => item.geotagged), [items]);
+  const locatedRef = useRef(located);
+  locatedRef.current = located;
   const ids = located.map((item) => item.id).join("|");
   useEffect(() => {
     if (size.width < 10 || size.height < 10) return;
@@ -177,14 +179,19 @@ export function MediaMap({
     setView(fitItems(located, size));
   }, [ids, located, size]);
 
+  const handledFocus = useRef<number | null>(null);
   useEffect(() => {
     if (!focusRequest?.id) return;
-    const item = located.find((entry) => entry.id === focusRequest.id);
+    // Only react to a new request (its nonce), never to a library update, so a
+    // thumbnail flush does not yank the map back to the last-clicked pin.
+    if (handledFocus.current === focusRequest.nonce) return;
+    handledFocus.current = focusRequest.nonce;
+    const item = locatedRef.current.find((entry) => entry.id === focusRequest.id);
     const box = sizeRef.current;
     if (!item || !item.geotagged || box.width < 10 || box.height < 10) return;
     setView(frameAround(item, box));
     setPreview((current) => (current && current.id !== item.id ? null : current));
-  }, [focusRequest, located]);
+  }, [focusRequest]);
 
   const unit = size.width > 0 ? view.w / size.width : 1;
   const detailTiles = useMemo(() => visibleTiles(library.tiles, view, size), [library.tiles, view, size]);
@@ -214,6 +221,19 @@ export function MediaMap({
     if (box.width < 10 || list.length === 0) return;
     fitted.current = list.map((item) => item.id).join("|");
     setView(fitItems(list, box));
+  }
+
+  function openPin(item: StudioItem) {
+    const box = sizeRef.current;
+    setView(frameAround(item, box));
+    setPreview({ id: item.id, x: box.width / 2, y: box.height / 2 });
+    onOpen(item.id);
+  }
+
+  function openCluster(cluster: Cluster) {
+    focusItems(cluster.items);
+    onCluster(cluster.items.map((item) => item.id), cluster.label);
+    setPreview(null);
   }
 
   function onPointerDown(event: ReactPointerEvent<SVGSVGElement>) {
@@ -314,14 +334,24 @@ export function MediaMap({
                 ["pan", "Pan", "Pan the map"],
                 ["region", "Region", "Drag a box to filter the grid"],
               ] as const)
-          ).map(([mode, label, description]) => (
+          ).map(([mode, label, description], index, list) => (
             <button
               key={mode}
+              id={`map-tool-${mode}`}
               type="button"
               role="radio"
               aria-checked={tool === mode}
               aria-label={description}
               title={description}
+              tabIndex={tool === mode || (index === 0 && !list.some(([m]) => m === tool)) ? 0 : -1}
+              onKeyDown={(event) => {
+                if (!["ArrowRight", "ArrowLeft", "ArrowDown", "ArrowUp"].includes(event.key)) return;
+                event.preventDefault();
+                const delta = event.key === "ArrowRight" || event.key === "ArrowDown" ? 1 : -1;
+                const next = list[(index + delta + list.length) % list.length][0];
+                setTool(next);
+                document.getElementById(`map-tool-${next}`)?.focus();
+              }}
               onClick={() => setTool(mode)}
               className={`rounded-full px-3 py-1 text-xs ${
                 tool === mode ? "bg-teal text-teal-ink" : "text-mute hover:text-foam"
@@ -373,7 +403,7 @@ export function MediaMap({
         </p>
       ) : null}
       {showCachePrompt ? (
-        <div className="absolute left-1/2 top-3 z-30 w-[min(23rem,90%)] -translate-x-1/2 rounded-2xl border border-teal/40 bg-studio/95 px-3 py-2.5 shadow-xl">
+          <div className="absolute left-1/2 top-14 z-30 w-[min(23rem,90%)] -translate-x-1/2 rounded-2xl border border-teal/40 bg-studio/95 px-3 py-2.5 shadow-xl">
           <p className="text-sm text-foam">Map tiles for this area aren’t saved yet.</p>
           <p className="mt-0.5 text-xs text-mute">Download them so this map works offline later.</p>
           <div className="mt-2 flex flex-wrap gap-2">
@@ -405,7 +435,7 @@ export function MediaMap({
         ref={svgRef}
         className={`h-full w-full touch-none ${tool === "pan" ? "cursor-grab" : "cursor-crosshair"}`}
         viewBox={`${view.x} ${view.y} ${view.w} ${view.h}`}
-        role="application"
+        role="group"
         aria-label="Media map"
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
@@ -471,16 +501,19 @@ export function MediaMap({
             <g
               key={cluster.key}
               data-pin="cluster"
-              className="cursor-pointer"
+              role="button"
+              tabIndex={0}
+              aria-label={`${cluster.label} — ${cluster.items.length} frames`}
+              className="cursor-pointer focus:outline-none"
               style={{ pointerEvents: tool === "pan" ? "auto" : "none" }}
               onClick={(event) => {
                 event.stopPropagation();
-                focusItems(cluster.items);
-                onCluster(
-                  cluster.items.map((item) => item.id),
-                  cluster.label,
-                );
-                setPreview(null);
+                openCluster(cluster);
+              }}
+              onKeyDown={(event) => {
+                if (event.key !== "Enter" && event.key !== " ") return;
+                event.preventDefault();
+                openCluster(cluster);
               }}
             >
               <circle cx={point.x} cy={point.y} r={radius} fill="#2ee0c5" />
@@ -506,14 +539,19 @@ export function MediaMap({
             <g
               key={pin.item.id}
               data-pin="item"
-              className="cursor-pointer"
+              role="button"
+              tabIndex={0}
+              aria-label={pin.item.fileName}
+              className="cursor-pointer focus:outline-none"
               style={{ pointerEvents: tool === "pan" ? "auto" : "none" }}
               onClick={(event) => {
                 event.stopPropagation();
-                const box = sizeRef.current;
-                setView(frameAround(pin.item, box));
-                setPreview({ id: pin.item.id, x: box.width / 2, y: box.height / 2 });
-                onOpen(pin.item.id);
+                openPin(pin.item);
+              }}
+              onKeyDown={(event) => {
+                if (event.key !== "Enter" && event.key !== " ") return;
+                event.preventDefault();
+                openPin(pin.item);
               }}
             >
               {active ? (

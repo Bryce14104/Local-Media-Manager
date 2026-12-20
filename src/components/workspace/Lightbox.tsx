@@ -70,9 +70,15 @@ export function Lightbox({
   const onNextRef = useRef(onNext);
   const onPrevRef = useRef(onPrev);
   const onJumpRef = useRef(onJump);
+  const onMarkInRef = useRef(onMarkIn);
+  const onMarkOutRef = useRef(onMarkOut);
+  const onToggleCompareRef = useRef(onToggleCompare);
   onNextRef.current = onNext;
   onPrevRef.current = onPrev;
   onJumpRef.current = onJump;
+  onMarkInRef.current = onMarkIn;
+  onMarkOutRef.current = onMarkOut;
+  onToggleCompareRef.current = onToggleCompare;
   const [natural, setNatural] = useState<{ width: number; height: number } | null>(null);
   const [immersive, setImmersive] = useState(false);
   const [zoom, setZoom] = useState(1);
@@ -95,6 +101,37 @@ export function Lightbox({
       }
     };
   }, []);
+
+  // Keep keyboard focus inside the lightbox while it is open (role="dialog"
+  // promises modality; without this, Tab walks into the app behind the overlay).
+  useEffect(() => {
+    if (suspended) return;
+    const root = rootRef.current;
+    if (!root) return;
+    const focusables = () =>
+      Array.from(
+        root.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+      ).filter((element) => element.offsetParent !== null);
+    function onKey(event: KeyboardEvent) {
+      if (event.key !== "Tab") return;
+      const items = focusables();
+      if (items.length === 0) return;
+      const first = items[0];
+      const last = items[items.length - 1];
+      const active = document.activeElement;
+      if (event.shiftKey && (active === first || active === root)) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && active === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    }
+    root.addEventListener("keydown", onKey);
+    return () => root.removeEventListener("keydown", onKey);
+  }, [suspended]);
 
   useEffect(() => {
     if (autoPlay) setSlideshow(true);
@@ -164,9 +201,17 @@ export function Lightbox({
     if (slideshowSettings.waitForVideo && video && item.format === "video") {
       video.muted = false;
       void video.play().catch(() => undefined);
-      const onEnded = () => advance();
+      // Advance on `ended`, but never stall forever if playback fails silently.
+      const fallback = window.setTimeout(advance, Math.max(6000, (item.durationMs ?? 0) + 2000));
+      const onEnded = () => {
+        window.clearTimeout(fallback);
+        advance();
+      };
       video.addEventListener("ended", onEnded);
-      return () => video.removeEventListener("ended", onEnded);
+      return () => {
+        window.clearTimeout(fallback);
+        video.removeEventListener("ended", onEnded);
+      };
     }
     const timer = window.setTimeout(advance, slideshowSettings.intervalMs);
     return () => window.clearTimeout(timer);
@@ -178,20 +223,24 @@ export function Lightbox({
     return () => document.removeEventListener("fullscreenchange", sync);
   }, []);
 
+  const beforeUrl = before ? (before.proxyUrl ?? before.previewUrl ?? null) : null;
+  const afterUrl = after ? (after.proxyUrl ?? after.previewUrl ?? null) : null;
+  const itemPreloadUrl = item.proxyUrl ?? item.previewUrl ?? null;
   useEffect(() => {
-    const urls = [before, after, item].flatMap((neighbor) =>
-      neighbor ? [neighbor.proxyUrl ?? neighbor.previewUrl ?? null] : [],
-    );
-    const images = urls.filter((url): url is string => Boolean(url)).map((url) => {
-      const img = new Image();
-      img.decoding = "async";
-      img.src = url;
-      return img;
-    });
+    // Depend on the URL strings, not the item objects, so a fresh object from
+    // the parent (e.g. with `wantOriginal` on) does not re-download neighbours.
+    const images = [beforeUrl, afterUrl, itemPreloadUrl]
+      .filter((url): url is string => Boolean(url))
+      .map((url) => {
+        const img = new Image();
+        img.decoding = "async";
+        img.src = url;
+        return img;
+      });
     return () => {
       for (const img of images) img.src = "";
     };
-  }, [before, after, item]);
+  }, [beforeUrl, afterUrl, itemPreloadUrl]);
 
   useEffect(() => {
     if (suspended) return;
@@ -234,29 +283,31 @@ export function Lightbox({
           return 3;
         });
       }
-      if ((event.key === "i" || event.key === "I") && item.format === "video" && onMarkIn) {
+      if ((event.key === "i" || event.key === "I") && item.format === "video" && onMarkInRef.current) {
         const video = rootRef.current?.querySelector("video");
         event.preventDefault();
-        onMarkIn(Math.round((video?.currentTime ?? 0) * 1000));
+        onMarkInRef.current?.(Math.round((video?.currentTime ?? 0) * 1000));
       }
-      if ((event.key === "o" || event.key === "O") && item.format === "video" && onMarkOut) {
+      if ((event.key === "o" || event.key === "O") && item.format === "video" && onMarkOutRef.current) {
         const video = rootRef.current?.querySelector("video");
         event.preventDefault();
-        onMarkOut(Math.round((video?.currentTime ?? 0) * 1000));
+        onMarkOutRef.current?.(Math.round((video?.currentTime ?? 0) * 1000));
       }
-      if ((event.key === "c" || event.key === "C") && onToggleCompare) {
+      if ((event.key === "c" || event.key === "C") && onToggleCompareRef.current) {
         event.preventDefault();
-        onToggleCompare();
+        onToggleCompareRef.current?.();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [item.format, onMarkIn, onMarkOut, onToggleCompare, suspended]);
+  }, [item.format, suspended]);
 
   useEffect(() => {
     const node = rootRef.current;
     if (!node) return;
     const onWheel = (event: WheelEvent) => {
+      // Let the filmstrip scroll horizontally instead of changing frames.
+      if ((event.target as Element | null)?.closest?.("[data-strip-scroll]")) return;
       event.preventDefault();
       const delta = Math.abs(event.deltaY) >= Math.abs(event.deltaX) ? event.deltaY : event.deltaX;
       if (delta === 0) return;
@@ -381,7 +432,7 @@ export function Lightbox({
         }}
       >
         <div
-          className={`relative h-full w-full ${comparePrevious && before ? "grid grid-cols-2" : ""}`}
+          className={`relative h-full w-full bg-black ${comparePrevious && before ? "grid grid-cols-2" : ""}`}
           style={{
             transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
             transformOrigin: "center center",
@@ -394,7 +445,7 @@ export function Lightbox({
             item={item}
             fit="contain"
             playback="play"
-            quality={item.originalOnline || immersive || zoom > 1.05 ? "full" : "proxy"}
+            quality={immersive || zoom > 1.05 ? "full" : "proxy"}
             onSize={(nextWidth, nextHeight) => setNatural({ width: nextWidth, height: nextHeight })}
             onVideo={setVideoEl}
           />
@@ -415,7 +466,7 @@ export function Lightbox({
         {immersive ? null : (
           <p className="min-w-0 flex-1 truncate text-sm text-white/80">
             {item.fileName}
-            <span className="ml-2 font-mono text-[11px] text-white/45">
+            <span className="ml-2 font-mono text-[11px] text-white/60">
               {index + 1} / {count}
               {slideshow ? " · playing" : ""}
             </span>
@@ -607,6 +658,18 @@ export function Lightbox({
   );
 }
 
+const STRIP_STRIDE = 60;
+const STRIP_WINDOW = 30;
+
+function stripWindow(items: StudioItem[], currentId: string): { start: number; end: number } {
+  const index = items.findIndex((item) => item.id === currentId);
+  if (index < 0) return { start: 0, end: Math.min(items.length, STRIP_WINDOW * 2) };
+  return {
+    start: Math.max(0, index - STRIP_WINDOW),
+    end: Math.min(items.length, index + STRIP_WINDOW + 1),
+  };
+}
+
 function Filmstrip({
   items,
   currentId,
@@ -617,6 +680,24 @@ function Filmstrip({
   onJump?: (id: string) => void;
 }) {
   const scroller = useRef<HTMLDivElement>(null);
+  const [windowed, setWindowed] = useState(() => stripWindow(items, currentId));
+
+  useEffect(() => {
+    setWindowed(stripWindow(items, currentId));
+  }, [items, currentId]);
+
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el) return;
+    const onScroll = () => {
+      const start = Math.max(0, Math.floor(el.scrollLeft / STRIP_STRIDE) - 8);
+      const end = Math.min(items.length, start + Math.ceil(el.clientWidth / STRIP_STRIDE) + 16);
+      setWindowed((cur) => (cur.start === start && cur.end === end ? cur : { start, end }));
+    };
+    el.addEventListener("scroll", onScroll, { passive: true });
+    return () => el.removeEventListener("scroll", onScroll);
+  }, [items.length]);
+
   useEffect(() => {
     const el = scroller.current;
     if (!el) return;
@@ -629,23 +710,31 @@ function Filmstrip({
     const delta = nodeRect.left - elRect.left - (elRect.width - nodeRect.width) / 2;
     el.scrollTo({ left: Math.max(0, el.scrollLeft + delta), behavior: "smooth" });
   }, [currentId]);
+
+  const start = Math.min(windowed.start, items.length);
+  const end = Math.min(windowed.end, items.length);
+  const slice = items.slice(start, end);
   return (
-    <div ref={scroller} className="pointer-events-auto flex gap-1 overflow-x-auto">
-      {items.map((frame) => (
+    <div ref={scroller} data-strip-scroll className="pointer-events-auto flex gap-1 overflow-x-auto">
+      <span aria-hidden style={{ width: start * STRIP_STRIDE, flexShrink: 0 }} />
+      {slice.map((frame) => (
         <button
           key={frame.id}
           type="button"
           data-strip={frame.id}
+          aria-label={frame.fileName}
+          aria-current={frame.id === currentId ? "true" : undefined}
           onClick={() => onJump?.(frame.id)}
           className={`h-14 w-14 shrink-0 overflow-hidden rounded-md [content-visibility:auto] ${
             frame.id === currentId ? "ring-2 ring-teal ring-offset-1 ring-offset-black" : "opacity-65 hover:opacity-100"
           }`}
         >
           {frame.previewUrl ? (
-            <img src={frame.previewUrl} alt="" className="h-full w-full object-cover" />
+            <img src={frame.previewUrl} alt="" loading="lazy" className="h-full w-full object-cover" />
           ) : null}
         </button>
       ))}
+      <span aria-hidden style={{ width: Math.max(0, items.length - end) * STRIP_STRIDE, flexShrink: 0 }} />
     </div>
   );
 }

@@ -85,9 +85,12 @@ export function ProgressiveMedia({
     setShowingVideo(false);
     setFullReady(null);
     setBlobSrc(null);
+    // Clear any previous frame's still so the last photo does not linger.
+    setLayer(null);
     if (!stillSrc) {
-      setLayer(null);
-    } else {
+      return undefined;
+    }
+    {
       let cancel = false;
       const image = new Image();
       image.decoding = "sync";
@@ -115,7 +118,6 @@ export function ProgressiveMedia({
         image.onerror = null;
       };
     }
-    return undefined;
   }, [item.id, stillSrc, item.previewUrl]);
 
   useEffect(() => {
@@ -157,9 +159,17 @@ export function ProgressiveMedia({
     const image = new Image();
     image.decoding = "async";
     image.onload = () => {
-      if (cancel) return;
-      setFullReady(fullSrc);
-      if (image.naturalWidth > 0) onSizeRef.current?.(image.naturalWidth, image.naturalHeight);
+      const finish = () => {
+        if (cancel) return;
+        setFullReady(fullSrc);
+        if (image.naturalWidth > 0) onSizeRef.current?.(image.naturalWidth, image.naturalHeight);
+      };
+      // Wait for a complete decode before showing the original, otherwise the
+      // webview paints a large/progressive image top-down and leaves the rest
+      // as a grey band.
+      const decoded = image.decode?.();
+      if (decoded) void decoded.then(finish).catch(finish);
+      else finish();
     };
     image.onerror = () => {
       if (!cancel) setFullReady(null);
@@ -278,19 +288,27 @@ export function ProgressiveMedia({
             />
           ) : null}
           {playback === "play" && paused && !showingVideo ? (
-            <div className="pointer-events-none absolute inset-0 z-10 grid place-items-center">
-              <button
-                type="button"
-                aria-label="Play"
-                disabled={busy && !blobSrc}
-                onClick={(event) => void togglePlay(event)}
-                className="pointer-events-auto grid h-20 w-20 place-items-center rounded-full bg-black/70 text-white shadow-lg ring-1 ring-white/20"
-              >
-                <svg width="28" height="32" viewBox="0 0 28 32" aria-hidden>
-                  <path d="M4 2.5v27L25 16 4 2.5Z" fill="currentColor" />
-                </svg>
-              </button>
-            </div>
+            activeVideoHref ? (
+              <div className="pointer-events-none absolute inset-0 z-10 grid place-items-center">
+                <button
+                  type="button"
+                  aria-label="Play"
+                  disabled={busy && !blobSrc}
+                  onClick={(event) => void togglePlay(event)}
+                  className="pointer-events-auto grid h-20 w-20 place-items-center rounded-full bg-black/70 text-white shadow-lg ring-1 ring-white/20"
+                >
+                  <svg width="28" height="32" viewBox="0 0 28 32" aria-hidden>
+                    <path d="M4 2.5v27L25 16 4 2.5Z" fill="currentColor" />
+                  </svg>
+                </button>
+              </div>
+            ) : (
+              <div className="pointer-events-none absolute inset-0 z-10 grid place-items-center">
+                <p className="pointer-events-auto rounded-full bg-black/60 px-3 py-1 text-xs text-white/80">
+                  Plug the drive in to play this clip
+                </p>
+              </div>
+            )
           ) : null}
         </div>
       ) : null}

@@ -156,6 +156,8 @@ function conceptsFromIndex(items: StudioItem[], index: ConceptIndex): PresentedC
     const summary = cluster.summary?.trim() || frameSummary(members.length);
     if (cluster.kind === "burst") {
       bursts.push(group("burst", cluster.label, summary, cluster.label, members));
+    } else {
+      semantic.push(group("semantic", cluster.label, summary, cluster.label, members));
     }
   }
 

@@ -192,7 +192,7 @@ export function suggestions(query: string, items: StudioItem[], aiSearch = true)
       ranked.push({
         score: 4 + row.score,
         suggestion: {
-          id: `subject-${row.entry.label.toLowerCase()}`,
+          id: `subject-${slug(row.entry.label)}`,
           type: "filters",
           filters: [{ kind: "subject", value: row.entry.label }],
           label: row.entry.label,
@@ -206,7 +206,7 @@ export function suggestions(query: string, items: StudioItem[], aiSearch = true)
   const parsed = parseSearch(trimmed, items, aiSearch);
   if (parsed.length === 1 && parsed[0]?.kind === "text") {
     list.unshift({
-      id: `text-${needle}`,
+      id: `text-${slug(needle)}`,
       type: "filters",
       filters: parsed,
       label: `Filename contains “${trimmed}”`,
@@ -354,7 +354,7 @@ export function isoFill(iso: number | null): number {
   return clamp((Math.log2(iso) - min) / (max - min));
 }
 
-function emptySuggestions(items: StudioItem[]): Suggestion[] {
+export function emptySuggestions(items: StudioItem[]): Suggestion[] {
   const camera = items[0]?.camera;
   const ideas = filterIdeas(items);
   const curated = [

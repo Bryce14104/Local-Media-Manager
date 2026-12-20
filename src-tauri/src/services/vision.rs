@@ -198,7 +198,7 @@ where
     if let Err(error) = library.rebuild_concepts() {
         eprintln!("shelf index: could not write clusters and captions: {error}");
     }
-    progress(0, 0, "Captioning");
+    progress(0, 0, "Writing search tags");
     Ok(())
 }
 

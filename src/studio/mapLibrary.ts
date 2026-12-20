@@ -94,6 +94,7 @@ const listeners = new Set<(next: MapLibrarySnapshot) => void>();
 let loadTask: Promise<void> | null = null;
 let libraryGeneration = 0;
 let activeAbort: AbortController | null = null;
+let regionSeq = 0;
 
 export function getMapLibrary(): MapLibrarySnapshot {
   return snapshot;
@@ -146,7 +147,7 @@ export async function cacheRegion(
     return;
   }
   const generation = libraryGeneration;
-  const id = `region-${Date.now()}`;
+  const id = `region-${Date.now()}-${regionSeq++}`;
   const label = options?.label?.trim() || regionLabel(bounds);
   const abort = new AbortController();
   activeAbort = abort;
@@ -239,6 +240,10 @@ export async function cacheRegion(
     });
   } finally {
     if (activeAbort === abort) activeAbort = null;
+    // Never strand the job flag if this run was superseded or threw early.
+    if (generation === libraryGeneration && snapshot.job?.regionId === id) {
+      publish({ ...snapshot, job: null });
+    }
   }
 }
 
@@ -266,8 +271,10 @@ export async function clearRegion(regionId: string): Promise<void> {
 }
 
 export async function clearAllRegions(): Promise<void> {
-  bumpGeneration();
+  // Read first, so `readDatabase` cannot capture the bumped generation and
+  // publish object URLs that are then never revoked.
   await loadMapLibrary();
+  bumpGeneration();
   const db = await openDatabase();
   await clearStores(db);
   db.close();

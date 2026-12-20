@@ -181,14 +181,14 @@ export function AddMediaModal({
       ) : null}
       {message ? <p className="mt-3 text-sm text-mute">{message}</p> : null}
       {progress != null ? (
-        <div className="mt-3" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(progress * 100)}>
+        <div className="mt-3" role="progressbar" aria-label={message ?? "Import progress"} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(progress * 100)}>
           <div className="h-1.5 overflow-hidden rounded-full bg-line">
             <div className="h-full bg-teal" style={{ width: `${Math.round(progress * 100)}%` }} />
           </div>
           <p className="mt-1 text-right font-mono text-xs text-teal">{Math.round(progress * 100)}%</p>
         </div>
       ) : null}
-      {error ? <p className="mt-3 text-sm text-danger">{error}</p> : null}
+      {error ? <p role="alert" className="mt-3 text-sm text-danger">{error}</p> : null}
       <div className="mt-4 flex justify-end">
         <button type="button" onClick={onClose} disabled={busy} className="rounded-full px-3 py-2 text-sm text-mute disabled:opacity-40">
           Cancel
@@ -214,6 +214,7 @@ function MiniToggle({
         type="button"
         role="switch"
         aria-checked={checked}
+        aria-label={label}
         onClick={() => onChange(!checked)}
         className={`h-5 w-9 shrink-0 rounded-full border ${checked ? "border-teal bg-teal/40" : "border-line bg-studio"}`}
       >
@@ -287,7 +288,9 @@ export function Modal({
   return (
     <div
       className={`fixed inset-0 grid place-items-center bg-black/60 p-4 ${layer === "top" ? "z-[70]" : "z-50"}`}
-      onMouseDown={onClose}
+      onClick={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
     >
       <div
         ref={dialogRef}
@@ -296,7 +299,6 @@ export function Modal({
         aria-modal="true"
         aria-label={title}
         className={`w-full rounded-2xl border border-line bg-card p-5 outline-none ${wide ? "max-w-2xl" : "max-w-md"}`}
-        onMouseDown={(event) => event.stopPropagation()}
       >
         <h2 className="text-lg font-medium">{title}</h2>
         <div className="mt-3">{children}</div>

@@ -13,6 +13,18 @@ use db::Library;
 use std::path::PathBuf;
 use tauri::Manager;
 
+/// True only for genuine SQLite corruption, so a transient open failure (locked
+/// database, permissions, a full disk) does not quarantine the user's library.
+fn is_corruption(error: &db::DbError) -> bool {
+    match error {
+        db::DbError::Sqlite(rusqlite::Error::SqliteFailure(ffi, _)) => matches!(
+            ffi.code,
+            rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase
+        ),
+        _ => false,
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -40,31 +52,45 @@ pub fn run() {
                 let fallback = directory.join("library.sqlite");
                 match Library::open(&sqlite) {
                     Ok(library) => library,
-                    Err(error) => {
-                        eprintln!("shelf: could not open library at {}: {error}", sqlite.display());
-                        if sqlite == fallback {
-                            // Move the unreadable file and its WAL sidecars aside so a fresh one can open.
-                            let stamp = std::time::SystemTime::now()
-                                .duration_since(std::time::UNIX_EPOCH)
-                                .map(|d| d.as_secs())
-                                .unwrap_or(0);
-                            let aside = directory.join(format!("library.corrupt-{stamp}.sqlite"));
-                            let _ = std::fs::rename(&fallback, &aside);
-                            for suffix in ["-wal", "-shm"] {
-                                let sidecar = directory.join(format!("library.sqlite{suffix}"));
-                                if sidecar.exists() {
-                                    let _ = std::fs::rename(
-                                        &sidecar,
-                                        directory.join(format!("library.corrupt-{stamp}.sqlite{suffix}")),
-                                    );
-                                }
+                    Err(error) if is_corruption(&error) => {
+                        eprintln!("shelf: library at {} is corrupt: {error}", sqlite.display());
+                        let target = if sqlite == fallback { fallback.clone() } else { sqlite.clone() };
+                        // Move the corrupt file and its WAL sidecars aside so a fresh one can open.
+                        let stamp = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_secs())
+                            .unwrap_or(0);
+                        let aside = directory.join(format!("library.corrupt-{stamp}.sqlite"));
+                        let _ = std::fs::rename(&target, &aside);
+                        for suffix in ["-wal", "-shm"] {
+                            let sidecar = PathBuf::from(format!("{}{suffix}", target.display()));
+                            if sidecar.exists() {
+                                let _ = std::fs::rename(
+                                    &sidecar,
+                                    directory.join(format!("library.corrupt-{stamp}.sqlite{suffix}")),
+                                );
                             }
-                            eprintln!("shelf: moved the unreadable library to {}", aside.display());
                         }
+                        eprintln!("shelf: moved the corrupt library to {}", aside.display());
                         Library::open(&fallback).map_err(|err| {
                             let boxed: Box<dyn std::error::Error> = Box::new(err);
                             boxed
                         })?
+                    }
+                    Err(error) => {
+                        // A transient failure (locked, permissions, full disk) must
+                        // not quarantine the user's data. Leave it in place.
+                        eprintln!("shelf: could not open library at {}: {error}", sqlite.display());
+                        if sqlite != fallback {
+                            eprintln!("shelf: leaving it in place and opening the default library");
+                            Library::open(&fallback).map_err(|err| {
+                                let boxed: Box<dyn std::error::Error> = Box::new(err);
+                                boxed
+                            })?
+                        } else {
+                            let boxed: Box<dyn std::error::Error> = Box::new(error);
+                            return Err(boxed);
+                        }
                     }
                 }
             };

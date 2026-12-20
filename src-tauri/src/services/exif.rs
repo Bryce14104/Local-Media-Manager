@@ -118,6 +118,11 @@ fn snapshot(exif: &exif::Exif) -> ExifSnapshot {
 fn gps_pair(exif: &exif::Exif) -> (Option<i32>, Option<i32>) {
     let latitude = gps_axis(exif, Tag::GPSLatitude, Tag::GPSLatitudeRef, b'S', 90.0);
     let longitude = gps_axis(exif, Tag::GPSLongitude, Tag::GPSLongitudeRef, b'W', 180.0);
+    // (0, 0) is the "no fix" placeholder many cameras write — treat it as absent
+    // so those frames never appear on the map.
+    if latitude == Some(0) && longitude == Some(0) {
+        return (None, None);
+    }
     (latitude, longitude)
 }
 
@@ -166,6 +171,9 @@ fn xmp_gps_file(path: &Path) -> Option<(i32, i32)> {
     let bytes = read_sample(path).ok()?;
     let latitude = xmp_axis(&bytes, b"GPSLatitude", b'S', 90.0)?;
     let longitude = xmp_axis(&bytes, b"GPSLongitude", b'W', 180.0)?;
+    if latitude == 0 && longitude == 0 {
+        return None;
+    }
     Some((latitude, longitude))
 }
 

@@ -44,11 +44,23 @@ pub fn handle(request: Request<Vec<u8>>, library: Option<&Library>) -> Response<
 fn path_from_request(request: &Request<Vec<u8>>) -> Option<PathBuf> {
     let raw = request.uri().path();
     let trimmed = raw.strip_prefix('/').unwrap_or(raw);
-    let decoded = percent_decode(trimmed);
-    if decoded.is_empty() {
+    let bytes = percent_decode(trimmed);
+    if bytes.is_empty() {
         return None;
     }
-    Some(PathBuf::from(decoded))
+    Some(bytes_to_path(bytes))
+}
+
+/// Decode percent-escapes to raw bytes so non-UTF-8 filenames survive the trip.
+#[cfg(unix)]
+fn bytes_to_path(bytes: Vec<u8>) -> PathBuf {
+    use std::os::unix::ffi::OsStringExt;
+    PathBuf::from(std::ffi::OsString::from_vec(bytes))
+}
+
+#[cfg(not(unix))]
+fn bytes_to_path(bytes: Vec<u8>) -> PathBuf {
+    PathBuf::from(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 fn serve(path: &Path, request: &Request<Vec<u8>>, origin: Option<&str>) -> std::io::Result<Response<Vec<u8>>> {
@@ -65,6 +77,10 @@ fn serve(path: &Path, request: &Request<Vec<u8>>, origin: Option<&str>) -> std::
     let mut file = File::open(path)?;
     let len = file.metadata()?.len();
     let mime = mime_of(path);
+    // Only video is streamed in bounded chunks. Images must be served whole:
+    // a truncated response makes the webview paint the decoded top and leave a
+    // grey band over the rest of the frame.
+    let is_video = mime.starts_with("video/");
     if is_head {
         return Ok(cors(Response::builder().status(StatusCode::OK), origin)
             .header(header::CONTENT_TYPE, mime)
@@ -85,7 +101,8 @@ fn serve(path: &Path, request: &Request<Vec<u8>>, origin: Option<&str>) -> std::
                 .body(Vec::new())
                 .unwrap_or_else(|_| empty(StatusCode::RANGE_NOT_SATISFIABLE, origin)));
         }
-        let max_end = start.saturating_add(MAX_RANGE_CHUNK - 1).min(len - 1);
+        let chunk = if is_video { MAX_RANGE_CHUNK } else { len.max(1) };
+        let max_end = start.saturating_add(chunk - 1).min(len - 1);
         let end = requested_end.unwrap_or(max_end).min(max_end);
         if start > end {
             return Ok(cors(Response::builder().status(StatusCode::RANGE_NOT_SATISFIABLE), origin)
@@ -104,6 +121,12 @@ fn serve(path: &Path, request: &Request<Vec<u8>>, origin: Option<&str>) -> std::
             .header(header::CONTENT_LENGTH, take.to_string())
             .body(body)
             .unwrap_or_else(|_| empty(StatusCode::PARTIAL_CONTENT, origin)));
+    }
+    // No Range header: the client wants the whole resource, so return it whole.
+    // Guard only against absurd sizes rather than truncating a normal file.
+    const MAX_WHOLE: u64 = 256 * 1024 * 1024;
+    if len > MAX_WHOLE {
+        return Ok(empty(StatusCode::PAYLOAD_TOO_LARGE, origin));
     }
     let mut body = Vec::new();
     file.read_to_end(&mut body)?;
@@ -189,7 +212,7 @@ fn empty(status: StatusCode, origin: Option<&str>) -> Response<Vec<u8>> {
         .unwrap_or_else(|_| Response::new(Vec::new()))
 }
 
-fn percent_decode(input: &str) -> String {
+fn percent_decode(input: &str) -> Vec<u8> {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut index = 0;
@@ -204,7 +227,7 @@ fn percent_decode(input: &str) -> String {
         out.push(bytes[index]);
         index += 1;
     }
-    String::from_utf8_lossy(&out).into_owned()
+    out
 }
 
 fn from_hex(byte: u8) -> Option<u8> {
@@ -223,7 +246,7 @@ mod tests {
     #[test]
     fn decodes_a_linux_path() {
         let decoded = percent_decode("%2Fhome%2Fbryce%2Fclip.mp4");
-        assert_eq!(decoded, "/home/bryce/clip.mp4");
+        assert_eq!(decoded, b"/home/bryce/clip.mp4");
     }
 
     #[test]
@@ -264,5 +287,37 @@ mod tests {
             .unwrap();
         let res = handle(req2, None);
         assert_eq!(res.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+    }
+
+    #[test]
+    fn a_large_image_is_served_whole_even_with_a_range_header() {
+        let dir = tempfile::tempdir().unwrap();
+        // Larger than the video chunk cap, so a naive cap would truncate it.
+        let bytes = vec![0x11_u8; (MAX_RANGE_CHUNK + 4096) as usize];
+        let image = dir.path().join("big.jpg");
+        std::fs::write(&image, &bytes).unwrap();
+        let req = Request::builder()
+            .uri("shelf://localhost/big.jpg")
+            .header(header::RANGE, "bytes=0-")
+            .body(Vec::new())
+            .unwrap();
+        let res = serve(&image, &req, None).unwrap();
+        assert_eq!(res.body().len(), bytes.len(), "image was truncated");
+    }
+
+    #[test]
+    fn a_large_video_is_chunked() {
+        let dir = tempfile::tempdir().unwrap();
+        let bytes = vec![0x22_u8; (MAX_RANGE_CHUNK + 4096) as usize];
+        let video = dir.path().join("clip.mp4");
+        std::fs::write(&video, &bytes).unwrap();
+        let req = Request::builder()
+            .uri("shelf://localhost/clip.mp4")
+            .header(header::RANGE, "bytes=0-")
+            .body(Vec::new())
+            .unwrap();
+        let res = serve(&video, &req, None).unwrap();
+        assert_eq!(res.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(res.body().len() as u64, MAX_RANGE_CHUNK);
     }
 }

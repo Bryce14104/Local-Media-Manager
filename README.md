@@ -27,7 +27,7 @@ src-tauri/src/services/       Folder scanning, hashing, and EXIF
 src-tauri/Cargo.toml          Rust dependencies
 ```
 
-`schema.sql` creates `media_files` with the path, SHA-256 hash, file size, timestamps, and rating. Shelf applies that script whenever the database opens.
+`schema.sql` creates `media_files` with the path, a content fingerprint, file size, timestamps, and rating. Shelf applies that script whenever the database opens.
 
 Scanning uses `walkdir`. EXIF comes from `kamadak-exif`. SQLite is bundled through `rusqlite`. Visual tags and search use SigLIP-base (ONNX Runtime) on this machine. Previews stay when a drive unplugs; originals are used in fullscreen when the volume is online.
 
@@ -91,7 +91,7 @@ npm run tauri dev
 For each JPEG, PNG, HEIC, common raw file, and video under the folder, Shelf stores:
 
 - the absolute path
-- a SHA-256 of the file bytes
+- a content fingerprint (full SHA-256 for files up to 2 MB; a SHA-256 of the length plus the head, middle, and tail for larger files)
 - the size in bytes
 - creation and modification times, as unix seconds
 - the time the row was written

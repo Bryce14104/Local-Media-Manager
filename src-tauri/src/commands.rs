@@ -75,6 +75,7 @@ pub async fn rescan_watched(
     state: State<'_, Library>,
     app: AppHandle,
 ) -> Result<ScanReport, String> {
+    services::import_allowed(&state)?;
     let library = Library::clone(&*state);
     let progress_app = app.clone();
     let report = async_runtime::spawn_blocking({
@@ -98,6 +99,7 @@ pub async fn scan_directory(
     state: State<'_, Library>,
     app: AppHandle,
 ) -> Result<ScanReport, String> {
+    services::import_allowed(&state)?;
     let root = root.trim().to_string();
     if root.is_empty() {
         return Err("Enter a folder path.".to_string());
@@ -133,6 +135,7 @@ pub async fn index_paths(
     state: State<'_, Library>,
     app: AppHandle,
 ) -> Result<ScanReport, String> {
+    services::import_allowed(&state)?;
     let library = Library::clone(&*state);
     let progress_app = app.clone();
     let report = async_runtime::spawn_blocking({
@@ -157,11 +160,22 @@ pub async fn index_paths(
     Ok(report)
 }
 
+static CATALOG_PENDING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static CATALOG_SCHEDULED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub fn spawn_catalog_jobs(library: Library, app: AppHandle) {
     spawn_catalog_jobs_with(library, app, false);
 }
 
 pub fn spawn_catalog_jobs_with(library: Library, app: AppHandle, force_previews: bool) {
+    use std::sync::atomic::Ordering;
+    // Coalesce rapid requests: a job already scheduled or running will re-read
+    // the catalog and pick up new files anyway, so a queued duplicate is skipped.
+    // An explicit preview rebuild always runs.
+    if !force_previews && CATALOG_SCHEDULED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    CATALOG_PENDING.fetch_add(1, Ordering::SeqCst);
     std::thread::spawn(move || {
         let _guard = CATALOG_JOB.lock().unwrap_or_else(|err| err.into_inner());
         services::begin_job();
@@ -184,25 +198,25 @@ pub fn spawn_catalog_jobs_with(library: Library, app: AppHandle, force_previews:
             );
             eprintln!("shelf index: wrote {} previews", ready.len());
         }
-        if services::canceled() {
-            emit_progress(&app, "done", 1, 1, "Catalog stopped");
-            return;
-        }
-        if settings.run_vision {
-            emit_progress(&app, "vision", 0, 1, "Tagging photos");
-            if let Err(error) = services::recognize_library(&library, |done, total, label| {
-                emit_progress(&app, "vision", done, total, label);
-            }) {
-                eprintln!("shelf index: visual tagging failed: {error}");
-            }
-        }
         if !services::canceled() {
-            let hinted = services::score_cull(&library);
-            eprintln!("shelf index: cull hints on {hinted} frames");
-            probe_pending_videos(&library);
+            if settings.run_vision {
+                emit_progress(&app, "vision", 0, 1, "Tagging photos");
+                if let Err(error) = services::recognize_library(&library, |done, total, label| {
+                    emit_progress(&app, "vision", done, total, label);
+                }) {
+                    eprintln!("shelf index: visual tagging failed: {error}");
+                }
+            }
+            if !services::canceled() {
+                let hinted = services::score_cull(&library);
+                eprintln!("shelf index: cull hints on {hinted} frames");
+                probe_pending_videos(&library);
+            }
         }
         emit_progress(&app, "done", 1, 1, if services::canceled() { "Catalog stopped" } else { "Catalog ready" });
         eprintln!("shelf index: catalog job finished");
+        CATALOG_SCHEDULED.store(false, Ordering::SeqCst);
+        CATALOG_PENDING.fetch_sub(1, Ordering::SeqCst);
     });
 }
 
@@ -226,7 +240,19 @@ fn probe_pending_videos(library: &Library) {
 }
 
 fn wait_for_catalog() {
-    let _guard = CATALOG_JOB.lock().unwrap_or_else(|err| err.into_inner());
+    use std::sync::atomic::Ordering;
+    // Wait for the running job to release the lock, then for any scheduled job
+    // that has not locked yet, so `reopen` never swaps the DB underneath a job
+    // that is about to start.
+    loop {
+        {
+            let _guard = CATALOG_JOB.lock().unwrap_or_else(|err| err.into_inner());
+        }
+        if CATALOG_PENDING.load(Ordering::SeqCst) == 0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
 }
 
 fn emit_progress(app: &AppHandle, phase: &str, done: usize, total: usize, label: &str) {
@@ -300,6 +326,15 @@ pub fn read_media(path: String, state: State<'_, Library>) -> Result<Response, S
     }
     if !state.is_allowed_media_path(file) {
         return Err(format!("path is not part of the active library: {path}"));
+    }
+    // Cap the size: this returns the whole file over IPC, so an enormous video
+    // would otherwise allocate it all in one buffer.
+    const MAX_READ_BYTES: u64 = 512 * 1024 * 1024;
+    let len = file.metadata().map_err(|err| err.to_string())?.len();
+    if len > MAX_READ_BYTES {
+        return Err(format!(
+            "{path} is too large to load directly ({len} bytes); stream it over the shelf protocol"
+        ));
     }
     let bytes = std::fs::read(file).map_err(|err| err.to_string())?;
     Ok(Response::new(bytes))
@@ -506,39 +541,49 @@ pub fn export_travel_library(
 }
 
 #[tauri::command]
-pub fn open_library(path: String, state: State<'_, Library>, app: AppHandle) -> Result<LibrarySummary, String> {
-    let file = PathBuf::from(path.trim());
-    if !file.is_file() {
-        return Err(format!("No Shelf library file found at {}", file.display()));
-    }
-    services::request_cancel();
-    wait_for_catalog();
-    services::wait_for_backup();
-    state.reopen(&file).map_err(|err| err.to_string())?;
-    persist_active_library(&app, &file);
-    spawn_catalog_jobs(Library::clone(&*state), app);
-    Ok(state.summary().map_err(|err| err.to_string())?)
+pub async fn open_library(path: String, state: State<'_, Library>, app: AppHandle) -> Result<LibrarySummary, String> {
+    let library = Library::clone(&*state);
+    async_runtime::spawn_blocking(move || {
+        let file = PathBuf::from(path.trim());
+        if !file.is_file() {
+            return Err(format!("No Shelf library file found at {}", file.display()));
+        }
+        services::request_cancel();
+        wait_for_catalog();
+        services::wait_for_backup();
+        library.reopen(&file).map_err(|err| err.to_string())?;
+        persist_active_library(&app, &file);
+        spawn_catalog_jobs(library.clone(), app);
+        library.summary().map_err(|err| err.to_string())
+    })
+    .await
+    .map_err(|err| err.to_string())?
 }
 
 #[tauri::command]
-pub fn new_library(destination: String, state: State<'_, Library>, app: AppHandle) -> Result<LibrarySummary, String> {
-    let dest = PathBuf::from(destination.trim());
-    services::request_cancel();
-    wait_for_catalog();
-    services::wait_for_backup();
-    if dest.is_dir() {
-        let sqlite = dest.join("library.sqlite");
-        state.reopen(&sqlite).map_err(|err| err.to_string())?;
-        persist_active_library(&app, &sqlite);
-    } else {
-        if let Some(parent) = dest.parent() {
-            std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+pub async fn new_library(destination: String, state: State<'_, Library>, app: AppHandle) -> Result<LibrarySummary, String> {
+    let library = Library::clone(&*state);
+    async_runtime::spawn_blocking(move || {
+        let dest = PathBuf::from(destination.trim());
+        services::request_cancel();
+        wait_for_catalog();
+        services::wait_for_backup();
+        if dest.is_dir() {
+            let sqlite = dest.join("library.sqlite");
+            library.reopen(&sqlite).map_err(|err| err.to_string())?;
+            persist_active_library(&app, &sqlite);
+        } else {
+            if let Some(parent) = dest.parent() {
+                std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+            }
+            library.reopen(&dest).map_err(|err| err.to_string())?;
+            persist_active_library(&app, &dest);
         }
-        state.reopen(&dest).map_err(|err| err.to_string())?;
-        persist_active_library(&app, &dest);
-    }
-    spawn_catalog_jobs(Library::clone(&*state), app);
-    Ok(state.summary().map_err(|err| err.to_string())?)
+        spawn_catalog_jobs(library.clone(), app);
+        library.summary().map_err(|err| err.to_string())
+    })
+    .await
+    .map_err(|err| err.to_string())?
 }
 
 fn persist_active_library(app: &AppHandle, path: &Path) {
@@ -660,9 +705,14 @@ pub fn set_settings(
     state: State<'_, Library>,
 ) -> Result<services::Settings, String> {
     let previous = services::load_settings(&state);
-    let reload_engine =
-        previous.use_gpu != settings.use_gpu || previous.vision_model != settings.vision_model;
+    let model_changed = previous.vision_model != settings.vision_model;
+    let reload_engine = previous.use_gpu != settings.use_gpu || model_changed;
     let saved = services::save_settings(&state, settings)?;
+    if model_changed {
+        // Vectors from a different model are not comparable: drop them so the
+        // catalog job re-embeds with the new model (as set_vision_model does).
+        let _ = services::sync_model_signature(&state);
+    }
     if reload_engine {
         // Rebuild the session so the GPU status reflects the new choice without
         // waiting for the next search or a restart.

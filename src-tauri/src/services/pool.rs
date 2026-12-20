@@ -22,7 +22,7 @@ pub fn io_threads() -> usize {
 }
 
 pub fn video_proxy_threads() -> usize {
-    catalog_threads().div_ceil(4).clamp(1, 2)
+    catalog_threads().div_ceil(3).clamp(2, 4)
 }
 
 /// Stream of unordered worker results that joins all spawned worker threads on drop.

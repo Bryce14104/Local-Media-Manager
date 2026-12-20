@@ -431,7 +431,15 @@ function placed(
   latitude: number | null | undefined,
   longitude: number | null | undefined,
 ): { latitude: number; longitude: number; geotagged: boolean } {
-  if (latitude != null && longitude != null && Number.isFinite(latitude) && Number.isFinite(longitude)) {
+  const plausible =
+    latitude != null &&
+    longitude != null &&
+    Number.isFinite(latitude) &&
+    Number.isFinite(longitude) &&
+    Math.abs(latitude) <= 90_000_000 &&
+    Math.abs(longitude) <= 180_000_000 &&
+    !(latitude === 0 && longitude === 0);
+  if (plausible) {
     return { latitude: latitude / 1_000_000, longitude: longitude / 1_000_000, geotagged: true };
   }
   return { ...coordinatesFor(folder, id), geotagged: false };

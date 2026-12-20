@@ -35,6 +35,51 @@ fn read_global_map() -> HashMap<String, String> {
         .unwrap_or_default()
 }
 
+/// In-memory copy of the licence/trial map so `entitlement()` does not re-read
+/// and re-parse the file several times per call. Guarded by `ENTITLEMENT_LOCK`
+/// at every use, so callers must already hold it.
+static MAP_CACHE: OnceLock<Mutex<Option<HashMap<String, String>>>> = OnceLock::new();
+
+fn cache_cell() -> &'static Mutex<Option<HashMap<String, String>>> {
+    MAP_CACHE.get_or_init(|| Mutex::new(None))
+}
+
+/// Read the whole map (cached after first load), migrating legacy `app_state`
+/// values from the library once. Caller must hold `ENTITLEMENT_LOCK`.
+fn map_locked(library: &Library) -> HashMap<String, String> {
+    let mut guard = cache_cell().lock().unwrap_or_else(|err| err.into_inner());
+    if let Some(map) = guard.as_ref() {
+        return map.clone();
+    }
+    let mut map = read_global_map();
+    if store_path().is_some() {
+        for key in [
+            K_TRIAL_START,
+            K_TRIAL_SEEN,
+            K_TRIAL_HIGH,
+            K_LICENSE_KEY,
+            K_ACTIVATION_ID,
+            K_DEVICE_ID,
+            K_DEVICE_LABEL,
+            K_LAST_VALIDATED,
+            K_STATUS,
+        ] {
+            if !map.contains_key(key)
+                && let Ok(Some(value)) = library.state_get(key)
+            {
+                map.insert(key.to_string(), value);
+            }
+        }
+    }
+    *guard = Some(map.clone());
+    map
+}
+
+fn cache_store(map: &HashMap<String, String>) {
+    let mut guard = cache_cell().lock().unwrap_or_else(|err| err.into_inner());
+    *guard = Some(map.clone());
+}
+
 fn write_global_map(map: &HashMap<String, String>) -> Result<(), String> {
     let Some(path) = store_path() else {
         return Ok(());
@@ -55,17 +100,7 @@ fn write_global_map(map: &HashMap<String, String>) -> Result<(), String> {
 fn kv_get(library: &Library, key: &str) -> Option<String> {
     if store_path().is_some() {
         let _guard = ENTITLEMENT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let mut map = read_global_map();
-        if let Some(value) = map.get(key) {
-            return Some(value.clone());
-        }
-        // Migrate existing value from the library's app_state once.
-        if let Ok(Some(legacy)) = library.state_get(key) {
-            map.insert(key.to_string(), legacy.clone());
-            let _ = write_global_map(&map);
-            return Some(legacy);
-        }
-        return None;
+        return map_locked(library).get(key).cloned();
     }
     library.state_get(key).ok().flatten()
 }
@@ -73,9 +108,10 @@ fn kv_get(library: &Library, key: &str) -> Option<String> {
 fn kv_set(library: &Library, key: &str, value: &str) -> Result<(), String> {
     if store_path().is_some() {
         let _guard = ENTITLEMENT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let mut map = read_global_map();
+        let mut map = map_locked(library);
         map.insert(key.to_string(), value.to_string());
         write_global_map(&map)?;
+        cache_store(&map);
         return Ok(());
     }
     library.state_set(key, value).map_err(|err| err.to_string())
@@ -84,9 +120,10 @@ fn kv_set(library: &Library, key: &str, value: &str) -> Result<(), String> {
 fn kv_clear(library: &Library, key: &str) {
     if store_path().is_some() {
         let _guard = ENTITLEMENT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let mut map = read_global_map();
+        let mut map = map_locked(library);
         if map.remove(key).is_some() {
             let _ = write_global_map(&map);
+            cache_store(&map);
         }
     }
     let _ = library.state_clear(key);
@@ -181,23 +218,38 @@ fn hostname() -> String {
 fn mask_key(key: &str) -> String {
     let trimmed = key.trim();
     let chars: Vec<char> = trimmed.chars().collect();
-    if chars.len() <= 10 {
-        return trimmed.to_string();
+    if chars.len() <= 4 {
+        return "…".to_string();
     }
-    let head: String = chars.iter().take(5).collect();
-    let tail: String = chars.iter().skip(chars.len() - 4).collect();
+    let head: String = chars.iter().take(4).collect();
+    let tail: String = chars.iter().skip(chars.len().saturating_sub(3)).collect();
     format!("{head}…{tail}")
 }
 
 fn device_id(library: &Library) -> String {
-    if let Some(id) = kv_get(library, K_DEVICE_ID) {
-        if !id.trim().is_empty() {
-            return id;
+    let _guard = ENTITLEMENT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if store_path().is_some() {
+        let mut map = map_locked(library);
+        if let Some(id) = map.get(K_DEVICE_ID)
+            && !id.trim().is_empty()
+        {
+            return id.clone();
         }
+        let seed = format!("{}-{}-{}", hostname(), std::process::id(), now_unix());
+        let id = short_hash(&seed);
+        map.insert(K_DEVICE_ID.to_string(), id.clone());
+        let _ = write_global_map(&map);
+        cache_store(&map);
+        return id;
+    }
+    if let Some(id) = library.state_get(K_DEVICE_ID).ok().flatten()
+        && !id.trim().is_empty()
+    {
+        return id;
     }
     let seed = format!("{}-{}-{}", hostname(), std::process::id(), now_unix());
     let id = short_hash(&seed);
-    let _ = kv_set(library, K_DEVICE_ID, &id);
+    let _ = library.state_set(K_DEVICE_ID, &id);
     id
 }
 
@@ -277,7 +329,7 @@ pub fn entitlement(library: &Library) -> Entitlement {
     let elapsed_days = ((effective - start).max(0)) / DAY_SECS;
     let days_left = (TRIAL_DAYS - elapsed_days).max(0);
 
-    let used = library.media_count().unwrap_or(0);
+    let used = library.origin_count().unwrap_or(0);
     // Remember the highest count ever seen, so deleting media cannot extend
     // the trial.
     let high_water = kv_get(library, K_TRIAL_HIGH)
@@ -354,14 +406,26 @@ pub fn license_activate(library: &Library, key: &str) -> Result<Entitlement, Str
         Err(error) => return Err(friendly_activation_error(&error)),
     };
 
+    // Record the reserved seat immediately so a later failure can still release
+    // it — otherwise each retry burns another seat with no way to free it.
+    if let Some(id) = activation_id.as_deref() {
+        let _ = kv_set(library, K_ACTIVATION_ID, id);
+    }
+
     // Read the authoritative licence-key object (top-level status and seat
     // counts) so a successful activation is never mistaken for an invalid key.
     let validate_body = serde_json::json!({ "key": key, "organization_id": POLAR_ORG_ID });
-    let value =
-        post_json(POLAR_VALIDATE, &validate_body).map_err(|error| friendly_activation_error(&error))?;
+    let value = match post_json(POLAR_VALIDATE, &validate_body) {
+        Ok(value) => value,
+        Err(error) => {
+            release_seat(library, &key, activation_id.as_deref());
+            return Err(friendly_activation_error(&error));
+        }
+    };
 
     let status = key_status(&value);
     if !is_granted(&status) {
+        release_seat(library, &key, activation_id.as_deref());
         return Err(format!(
             "That key is {}. Check the key and try again, or contact support.",
             if status.is_empty() { "not valid" } else { &status }
@@ -394,6 +458,37 @@ fn friendly_activation_error(raw: &str) -> String {
     } else {
         "Could not reach Polar to activate. Check your connection and try again.".into()
     }
+}
+
+/// Release a seat that was reserved during a failed activation, so retries do
+/// not leak device seats.
+fn release_seat(library: &Library, key: &str, activation_id: Option<&str>) {
+    let Some(activation_id) = activation_id else {
+        return;
+    };
+    let body = serde_json::json!({
+        "key": key,
+        "organization_id": POLAR_ORG_ID,
+        "activation_id": activation_id,
+    });
+    if let Err(error) = post_json(POLAR_DEACTIVATE, &body) {
+        eprintln!("shelf licence: could not release the reserved seat: {error}");
+    }
+    kv_clear(library, K_ACTIVATION_ID);
+}
+
+/// Gate for commands that import media or change the library. Returns an error
+/// when the trial has ended and no licence is active. This is enforced in the
+/// backend so the frontend gate is not the only line of defence.
+pub fn import_allowed(library: &Library) -> Result<(), String> {
+    let ent = entitlement(library);
+    if ent.mode == "expired" {
+        return Err(
+            "Your free trial has ended. Add a licence key in Preferences → Licence to keep importing."
+                .into(),
+        );
+    }
+    Ok(())
 }
 
 /// Re-check the stored licence against Polar. Safe to call on every launch.

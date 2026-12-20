@@ -6,6 +6,24 @@ const RAW = new Set(["raw", "cr2", "cr3", "nef", "arw", "dng", "orf", "rw2", "ra
 const VIDEO = new Set(["mp4", "mov", "m4v", "mkv", "avi", "webm"]);
 const STILL = new Set(["jpg", "jpeg", "png", "gif", "webp", "bmp", "tif", "tiff", "heic", "heif", "avif"]);
 
+/** Object URLs created for browser-preview imports, keyed by item id, so they
+ *  can be revoked when a frame leaves the library instead of leaking blobs. */
+const importedUrls = new Map<string, string[]>();
+
+function registerUrls(id: string, urls: (string | null | undefined)[]) {
+  const set = new Set(urls.filter((url): url is string => typeof url === "string" && url.startsWith("blob:")));
+  if (set.size > 0) importedUrls.set(id, [...set]);
+}
+
+export function revokeImportedUrls(ids: string[]) {
+  for (const id of ids) {
+    const urls = importedUrls.get(id);
+    if (!urls) continue;
+    for (const url of urls) URL.revokeObjectURL(url);
+    importedUrls.delete(id);
+  }
+}
+
 export async function itemsFromFiles(
   files: File[],
   onProgress?: (done: number, total: number) => void,
@@ -18,50 +36,52 @@ export async function itemsFromFiles(
     const parts = relative.split(/[/\\]/).filter(Boolean);
     const fileName = parts.pop() ?? file.name;
     const format = formatForName(fileName);
-    if (!format) continue;
-    const folder = parts.join("/") || "Inbox";
-    const id = `import-${relative}-${file.size}-${file.lastModified}`;
-    const meta = await readFileMeta(file, format);
-    items.push({
-      id,
-      fileName,
-      folder,
-      capturedAt: meta.capturedAt ?? new Date(file.lastModified || Date.now()).toISOString().slice(0, 19),
-      camera: meta.camera ?? "Unknown camera",
-      lens: "Unknown lens",
-      rating: null,
-      flag: "unflagged",
-      format,
-      fileSize: file.size,
-      iso: null,
-      shutter: null,
-      aperture: null,
-      focalLength: null,
-      width: null,
-      height: null,
-      hash: fakeHash(id),
-      histogram: histogram(id),
-      previewUrl: meta.previewUrl,
-      proxyUrl: meta.proxyUrl,
-      playUrl: meta.playUrl,
-      inspectUrl: meta.inspectUrl,
-      originalUrl: meta.inspectUrl,
-      originalOnline: true,
-      plugHint: null,
-      volumeId: null,
-      volumeLabel: null,
-      sourcePath: null,
-      subjects: [],
-      colorLabel: null,
-      rotation: 0,
-      notes: "",
-      keywords: [],
-      indexedAt: Math.floor(Date.now() / 1000),
-      develop: { ...NEUTRAL_DEVELOP },
-      ...(meta.gps
-        ? { latitude: meta.gps.latitude, longitude: meta.gps.longitude, geotagged: true }
-        : { ...coordinatesFor(folder, id), geotagged: false }),
-    });
+    if (format) {
+      const folder = parts.join("/") || "Inbox";
+      const id = `import-${relative}-${file.size}-${file.lastModified}`;
+      const meta = await readFileMeta(file, format);
+      registerUrls(id, [meta.previewUrl, meta.proxyUrl, meta.playUrl, meta.inspectUrl]);
+      items.push({
+        id,
+        fileName,
+        folder,
+        capturedAt: meta.capturedAt ?? new Date(file.lastModified || Date.now()).toISOString().slice(0, 19),
+        camera: meta.camera ?? "Unknown camera",
+        lens: "Unknown lens",
+        rating: null,
+        flag: "unflagged",
+        format,
+        fileSize: file.size,
+        iso: null,
+        shutter: null,
+        aperture: null,
+        focalLength: null,
+        width: null,
+        height: null,
+        hash: fakeHash(id),
+        histogram: histogram(id),
+        previewUrl: meta.previewUrl,
+        proxyUrl: meta.proxyUrl,
+        playUrl: meta.playUrl,
+        inspectUrl: meta.inspectUrl,
+        originalUrl: meta.inspectUrl,
+        originalOnline: true,
+        plugHint: null,
+        volumeId: null,
+        volumeLabel: null,
+        sourcePath: null,
+        subjects: [],
+        colorLabel: null,
+        rotation: 0,
+        notes: "",
+        keywords: [],
+        indexedAt: Math.floor(Date.now() / 1000),
+        develop: { ...NEUTRAL_DEVELOP },
+        ...(meta.gps
+          ? { latitude: meta.gps.latitude, longitude: meta.gps.longitude, geotagged: true }
+          : { ...coordinatesFor(folder, id), geotagged: false }),
+      });
+    }
     onProgress?.(index + 1, files.length);
     await yieldToUi();
   }

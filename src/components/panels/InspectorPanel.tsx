@@ -49,12 +49,20 @@ export function InspectorPanel({
   onRevealCopy,
 }: InspectorPanelProps) {
   const floating = mode === "floating";
+  const dragCleanup = useRef<(() => void) | null>(null);
+  useEffect(
+    () => () => {
+      dragCleanup.current?.();
+      dragCleanup.current = null;
+    },
+    [],
+  );
   return (
     <aside
       className={`flex flex-col border-line bg-card ${
         floating
           ? "fixed z-40 w-[min(22rem,calc(100vw-1.5rem))] rounded-2xl border shadow-2xl shadow-black/40"
-          : "w-full shrink-0 border-t md:w-80 md:border-t-0 md:border-l"
+          : "max-h-[45vh] w-full shrink-0 border-t md:max-h-none md:w-80 md:border-t-0 md:border-l"
       }`}
       style={floating ? { left: position.x, top: position.y } : undefined}
     >
@@ -62,7 +70,7 @@ export function InspectorPanel({
         className={`flex items-center justify-between gap-2 border-b border-line px-3 py-2 ${
           floating ? "cursor-grab" : ""
         }`}
-        onPointerDown={floating ? (event) => startDrag(event, position, onPosition) : undefined}
+        onPointerDown={floating ? (event) => startDrag(event, position, onPosition, dragCleanup) : undefined}
       >
         <div>
           <p className="text-xs uppercase tracking-[0.16em] text-mute">Info</p>
@@ -131,6 +139,7 @@ export function InspectorPanel({
                   key={color}
                   type="button"
                   aria-label={color}
+                  aria-pressed={item.colorLabel === color}
                   onClick={() => onColor?.(item.colorLabel === color ? null : color)}
                   className={`h-5 w-5 rounded-full border ${item.colorLabel === color ? "border-foam" : "border-line"}`}
                   style={{
@@ -244,25 +253,29 @@ function startDrag(
   event: ReactPointerEvent<HTMLElement>,
   position: { x: number; y: number },
   onPosition: (position: { x: number; y: number }) => void,
+  cleanupRef: { current: (() => void) | null },
 ) {
   if ((event.target as HTMLElement).closest("button")) return;
   const origin = { dx: event.clientX - position.x, dy: event.clientY - position.y };
-  const target = event.currentTarget;
-  target.setPointerCapture(event.pointerId);
   function move(next: PointerEvent) {
+    const maxX = Math.max(8, window.innerWidth - 352 - 8);
+    const maxY = Math.max(8, window.innerHeight - 48);
     onPosition({
-      x: Math.max(8, next.clientX - origin.dx),
-      y: Math.max(8, next.clientY - origin.dy),
+      x: Math.min(maxX, Math.max(8, next.clientX - origin.dx)),
+      y: Math.min(maxY, Math.max(8, next.clientY - origin.dy)),
     });
   }
   function up() {
-    target.removeEventListener("pointermove", move);
-    target.removeEventListener("pointerup", up);
-    target.removeEventListener("pointercancel", up);
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", up);
+    window.removeEventListener("pointercancel", up);
+    if (cleanupRef.current === up) cleanupRef.current = null;
   }
-  target.addEventListener("pointermove", move);
-  target.addEventListener("pointerup", up);
-  target.addEventListener("pointercancel", up);
+  cleanupRef.current?.();
+  cleanupRef.current = up;
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", up);
+  window.addEventListener("pointercancel", up);
 }
 
 function ItemNotesField({

@@ -31,7 +31,8 @@ pub use thumbs::{
 pub use vision::{recognize_library, search_embeddings, similar_to, sync_model_signature, warm_vision};
 pub use cull::score_library as score_cull;
 pub use entitlement::{
-    entitlement, license_activate, license_deactivate, license_validate, set_entitlement_dir, Entitlement,
+    entitlement, import_allowed, license_activate, license_deactivate, license_validate,
+    set_entitlement_dir, Entitlement,
 };
 
 /// Atomically replace `dest` with `tmp`, working around Windows' `rename` refusal on existing targets.
@@ -55,7 +56,7 @@ use crate::db::{DbError, Library, NewMedia};
 use crate::models::{ExportReport, MediaRecord, ScanReport, VolumeRecord};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use thiserror::Error;
 
 use crate::models::ExifSnapshot;
@@ -515,7 +516,8 @@ fn hydrate_origins_with_volumes(
     records: &mut [MediaRecord],
 ) {
     let mut remount_updates: Vec<(i64, String)> = Vec::new();
-    for record in records {
+    let mut record_updates: Vec<(usize, String)> = Vec::new();
+    for (index, record) in records.iter_mut().enumerate() {
         let Some(volume_id) = record.volume_id else {
             record.original_online = Path::new(crate::models::catalog_path(&record.file_path)).is_file();
             continue;
@@ -542,7 +544,7 @@ fn hydrate_origins_with_volumes(
         } else if remounted.is_file() {
             let next = format!("{}{suffix}", remounted.display());
             remount_updates.push((record.id, next.clone()));
-            record.file_path = next;
+            record_updates.push((index, next));
             true
         } else {
             let live = Path::new(disk_path);
@@ -556,17 +558,45 @@ fn hydrate_origins_with_volumes(
         ));
     }
     if !remount_updates.is_empty() {
-        let _ = library.with_transaction(|conn| {
+        // Persist first; only mirror the new paths into the returned records
+        // once the write has actually committed.
+        match library.with_transaction(|conn| {
             let mut stmt = conn.prepare("UPDATE media_files SET file_path = ?1 WHERE id = ?2")?;
             for (id, path) in &remount_updates {
-                let _ = stmt.execute(rusqlite::params![path, id]);
+                stmt.execute(rusqlite::params![path, id])?;
             }
             Ok(())
-        });
+        }) {
+            Ok(()) => {
+                for (index, next) in record_updates {
+                    if let Some(record) = records.get_mut(index) {
+                        record.file_path = next;
+                    }
+                }
+            }
+            Err(error) => {
+                eprintln!("shelf index: could not persist remounted paths: {error}");
+            }
+        }
     }
 }
 
+/// Re-walking every mount point on each listing call is expensive, so at most
+/// one scan runs per interval; the plug-in poll (2.5 s) still sees changes.
+const VOLUME_SYNC_INTERVAL: Duration = Duration::from_secs(2);
+static LAST_VOLUME_SYNC: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+
 pub fn sync_volumes(library: &Library) {
+    {
+        let mut guard = LAST_VOLUME_SYNC.lock().unwrap_or_else(|err| err.into_inner());
+        let now = Instant::now();
+        if let Some(last) = *guard
+            && now.duration_since(last) < VOLUME_SYNC_INTERVAL
+        {
+            return;
+        }
+        *guard = Some(now);
+    }
     volumes::clear_cache();
     let Ok(known) = library.list_volumes() else {
         return;

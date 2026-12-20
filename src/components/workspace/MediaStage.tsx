@@ -22,8 +22,7 @@ type MediaStageProps = {
   onSelect: (id: string, mods: PointerMods) => void;
   onSelectVisible: () => void;
   onToggle: (id: string) => void;
-  onRate: (id: string, rating: number | null) => void;
-  onFlag: (id: string) => void;
+  onAdd?: () => void;
   onClearFilters: () => void;
   filteredEmpty: boolean;
   onRegion: (bounds: GeoBounds) => void;
@@ -50,6 +49,7 @@ export function MediaStage({
   onSelect,
   onSelectVisible,
   onToggle,
+  onAdd,
   onClearFilters,
   filteredEmpty,
   onRegion,
@@ -132,6 +132,15 @@ export function MediaStage({
             <p className="mx-auto mt-2 max-w-md text-sm text-mute">
               Add media and choose a folder. Shelf indexes the files where they already are.
             </p>
+            {onAdd ? (
+              <button
+                type="button"
+                onClick={onAdd}
+                className="mt-4 rounded-full bg-teal px-4 py-2 text-sm font-medium text-teal-ink"
+              >
+                Add media
+              </button>
+            ) : null}
           </div>
         ) : filteredEmpty ? (
           <div className="rounded-2xl border border-dashed border-line px-5 py-12 text-center">

@@ -37,7 +37,7 @@ export function SelectionBar({
 }: SelectionBarProps) {
   return (
     <div className="pointer-events-none absolute inset-x-0 bottom-14 z-40 flex justify-center px-3">
-      <div className="pointer-events-auto flex max-w-full flex-wrap items-center gap-2 rounded-2xl border border-line bg-card/95 px-2 py-2 shadow-2xl shadow-black/50 backdrop-blur-md">
+      <div className="pointer-events-auto flex max-h-[40vh] max-w-full flex-wrap items-center gap-2 overflow-y-auto rounded-2xl border border-line bg-card/95 px-2 py-2 shadow-2xl shadow-black/50 backdrop-blur-md">
         <p className="px-2 text-xs text-mute">
           <span className="font-medium text-foam">{count}</span> selected
         </p>
@@ -67,7 +67,7 @@ export function SelectionBar({
                 const id = Number(event.target.value);
                 if (id) onAddToAlbum(id);
               }}
-              className="mt-0.5 block bg-transparent text-[10px] leading-none text-mute outline-none"
+              className="mt-0.5 block bg-transparent text-[10px] leading-none text-mute outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal"
             >
               <option value="">Choose album…</option>
               {albums.map((album) => (

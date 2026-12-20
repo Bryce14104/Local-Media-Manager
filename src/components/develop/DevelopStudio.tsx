@@ -519,7 +519,14 @@ function Slider({
     <label className="block">
       <span className="mb-1 flex items-baseline justify-between text-[11px]">
         <span className="text-mute">{label}</span>
-        <button type="button" className="font-mono text-foam/80" onDoubleClick={() => onChange(0)}>
+        <button
+          type="button"
+          className="font-mono text-foam/80"
+          title="Click to reset"
+          aria-label={`Reset ${label}`}
+          onClick={() => onChange(0)}
+          onDoubleClick={() => onChange(0)}
+        >
           {formatValue(value, step)}
         </button>
       </span>

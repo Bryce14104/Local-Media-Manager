@@ -76,7 +76,7 @@ export function CropOverlay({
             key={id}
             type="button"
             aria-label={`Crop ${id}`}
-            className="absolute z-10 h-3 w-3 rounded-[1px] border border-[#0b0d10] bg-teal"
+            className="absolute z-10 h-4 w-4 rounded-[2px] border border-[#0b0d10] bg-teal"
             style={handleStyle(id)}
             onPointerDown={(event) => begin(id, event)}
           />

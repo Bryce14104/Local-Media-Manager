@@ -137,7 +137,7 @@ export function SourceList({
 
         <section>
           <div className="flex items-center justify-between px-1 pb-1.5">
-            <p className="text-[9px] font-medium uppercase tracking-[0.16em] text-mute/80">Albums</p>
+            <p className="text-[10px] font-medium uppercase tracking-[0.16em] text-mute">Albums</p>
             {onCreateAlbum ? (
               <button
                 type="button"
@@ -279,7 +279,7 @@ export function SourceList({
           aria-disabled={importsLocked || undefined}
           title={importsLocked ? "Trial ended — imports are locked" : undefined}
           className={`flex flex-1 items-center justify-center gap-1 rounded-lg px-1.5 py-1.5 text-[11px] hover:bg-raised ${
-            importsLocked ? "text-mute opacity-50" : "text-foam"
+            importsLocked ? "text-mute" : "text-foam"
           }`}
         >
           <ScanIcon />
@@ -476,7 +476,7 @@ function InfoRow({ label, value, mono = false }: { label: string; value: string;
 }
 
 function Header({ title }: { title: string }) {
-  return <p className="px-1 pb-1.5 text-[9px] font-medium uppercase tracking-[0.16em] text-mute/80">{title}</p>;
+  return <p className="px-1 pb-1.5 text-[10px] font-medium uppercase tracking-[0.16em] text-mute">{title}</p>;
 }
 
 function Count({ value }: { value: number }) {

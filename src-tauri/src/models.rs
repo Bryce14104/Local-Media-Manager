@@ -14,13 +14,41 @@ pub enum MediaKind {
     Raw,
 }
 
-/// Virtual copies share a disk file; the catalog path is `original::v{stamp}`.
-pub fn catalog_path(path: &str) -> &str {
-    path.split_once("::v").map(|(base, _)| base).unwrap_or(path)
+/// Virtual copies share a disk file; the catalog path is
+/// `original::v{stamp}-{seq}-{id}`, all decimal. `:` is a legal filename
+/// character, so a real file may contain `::v`; only this exact shape counts as
+/// a virtual marker, otherwise the origin would be misparsed and the wrong file
+/// could be deleted.
+pub fn virtual_suffix(path: &str) -> &str {
+    let Some(index) = path.rfind("::v") else {
+        return "";
+    };
+    let rest = &path[index + 3..];
+    let mut parts = rest.split('-');
+    let stamp = parts.next().unwrap_or("");
+    let seq = parts.next();
+    let id = parts.next();
+    let all_digits = |value: &str| !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit());
+    let valid = all_digits(stamp)
+        && seq.is_some_and(all_digits)
+        && id.is_some_and(all_digits)
+        && parts.next().is_none();
+    if valid {
+        &path[index..]
+    } else {
+        ""
+    }
 }
 
-pub fn virtual_suffix(path: &str) -> &str {
-    path.find("::v").map(|index| &path[index..]).unwrap_or("")
+/// The on-disk path behind a catalog row (a virtual copy's path minus its marker).
+pub fn catalog_path(path: &str) -> &str {
+    let suffix = virtual_suffix(path);
+    &path[..path.len() - suffix.len()]
+}
+
+/// Whether a catalog path points at a virtual copy rather than an origin.
+pub fn is_virtual(path: &str) -> bool {
+    !virtual_suffix(path).is_empty()
 }
 
 impl MediaKind {

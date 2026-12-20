@@ -24,7 +24,7 @@ export function FilterRail({
         <select
           value={sort}
           onChange={(event) => onSort(event.target.value as SortKey)}
-          className="rounded-full border border-line bg-card px-2 py-1 text-xs text-foam outline-none"
+          className="rounded-full border border-line bg-card px-2 py-1 text-xs text-foam outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal"
         >
           <option value="captured">Date</option>
           <option value="name">Name</option>

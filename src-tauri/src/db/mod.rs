@@ -200,10 +200,15 @@ impl Library {
         Ok(())
     }
 
-    /// Number of rows in the catalog — doubles as the trial import counter.
-    pub fn media_count(&self) -> Result<i64, DbError> {
+    /// Number of distinct originals — virtual copies are not imports. Used as
+    /// the trial counter so making a virtual copy never burns a trial slot.
+    pub fn origin_count(&self) -> Result<i64, DbError> {
         let conn = self.lock()?;
-        Ok(conn.query_row("SELECT COUNT(*) FROM media_files", [], |row| row.get(0))?)
+        Ok(conn.query_row(
+            "SELECT COUNT(*) FROM media_files WHERE file_path NOT GLOB '*::v[0-9]*-[0-9]*-[0-9]*'",
+            [],
+            |row| row.get(0),
+        )?)
     }
 
     // ---- backup ----
@@ -448,11 +453,11 @@ impl Library {
     pub fn find_origin_family(&self, origin: &str) -> Result<Vec<MediaRecord>, DbError> {
         let conn = self.lock()?;
         let db_dir = conn.path.parent().unwrap_or_else(|| Path::new(".")).to_path_buf();
-        let like = format!("{}::v%", escape_like(origin));
+        let glob = format!("{}::v[0-9]*-[0-9]*-[0-9]*", escape_glob(origin));
         let mut stmt = conn.prepare(&format!(
-            "{MEDIA_SELECT} WHERE file_path = ?1 OR file_path LIKE ?2 ESCAPE '\\'"
+            "{MEDIA_SELECT} WHERE file_path = ?1 OR file_path GLOB ?2"
         ))?;
-        let rows = stmt.query_map(params![origin, like], |row| map_media_with_dir(row, &db_dir))?;
+        let rows = stmt.query_map(params![origin, glob], |row| map_media_with_dir(row, &db_dir))?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
@@ -476,13 +481,13 @@ impl Library {
         let raw_candidate = candidate.to_string_lossy();
         let canon_str = canon.to_string_lossy();
         for probe in [raw_candidate.as_ref(), canon_str.as_ref()] {
-            let like = format!("{}::v%", escape_like(probe));
+            let glob = format!("{}::v[0-9]*-[0-9]*-[0-9]*", escape_glob(probe));
             let found: i64 = state
                 .conn
                 .query_row(
                     "SELECT COUNT(*) FROM media_files
-                     WHERE file_path = ?1 OR file_path LIKE ?2 ESCAPE '\\' OR thumbnail_path = ?1",
-                    params![probe, like],
+                     WHERE file_path = ?1 OR file_path GLOB ?2 OR thumbnail_path = ?1",
+                    params![probe, glob],
                     |row| row.get(0),
                 )
                 .unwrap_or(0);
@@ -490,15 +495,20 @@ impl Library {
                 return true;
             }
         }
-        // Check if candidate is a sidecar (e.g., .720.jpg / .1080.jpg / .play.mp4 / .work.jpg)
-        // in a directory containing an indexed thumbnail_path.
+        // Check if candidate is a sidecar (e.g., .720.jpg / .1080.jpg / .play.mp4
+        // / .work.jpg) sitting in a directory that holds indexed thumbnails. A
+        // separator is required after the parent so a sibling directory whose
+        // name merely starts with the parent cannot be authorized.
         if let Some(parent) = candidate.parent() {
-            let dir_like = format!("{}%", escape_like(&parent.to_string_lossy()));
+            let escaped = escape_like(&parent.to_string_lossy());
+            let forward = format!("{escaped}/%");
+            let backward = format!("{escaped}\\%");
             let in_thumb_dir: i64 = state
                 .conn
                 .query_row(
-                    "SELECT COUNT(*) FROM media_files WHERE thumbnail_path LIKE ?1 ESCAPE '\\' LIMIT 1",
-                    params![dir_like],
+                    "SELECT COUNT(*) FROM media_files
+                     WHERE thumbnail_path LIKE ?1 ESCAPE '\\' OR thumbnail_path LIKE ?2 ESCAPE '\\'",
+                    params![forward, backward],
                     |row| row.get(0),
                 )
                 .unwrap_or(0);
@@ -514,7 +524,7 @@ impl Library {
         let conn = self.lock()?;
         let db_dir = conn.path.parent().unwrap_or_else(|| Path::new(".")).to_path_buf();
         let mut stmt = conn.prepare(&format!(
-            "{MEDIA_SELECT} WHERE content_hash = ?1 AND file_size = ?2 AND file_path NOT LIKE '%::v%'"
+            "{MEDIA_SELECT} WHERE content_hash = ?1 AND file_size = ?2 AND file_path NOT GLOB '*::v[0-9]*-[0-9]*-[0-9]*'"
         ))?;
         let rows = stmt.query_map(params![hash, size], |row| map_media_with_dir(row, &db_dir))?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -531,7 +541,7 @@ impl Library {
             "{MEDIA_SELECT}
              WHERE volume_id = (SELECT id FROM volumes WHERE fingerprint = ?1)
                AND relative_path = ?2
-               AND file_path NOT LIKE '%::v%'
+               AND file_path NOT GLOB '*::v[0-9]*-[0-9]*-[0-9]*'
              LIMIT 1"
         ))?;
         Ok(stmt
@@ -634,6 +644,14 @@ fn upsert_media_sql(conn: &Connection, media: NewMedia<'_>) -> Result<(), DbErro
                 thumbnail_path = CASE
                     WHEN media_files.content_hash IS NOT excluded.content_hash THEN NULL
                     ELSE media_files.thumbnail_path
+                END,
+                cull_hint = CASE
+                    WHEN media_files.content_hash IS NOT excluded.content_hash THEN NULL
+                    ELSE media_files.cull_hint
+                END,
+                video_json = CASE
+                    WHEN media_files.content_hash IS NOT excluded.content_hash THEN NULL
+                    ELSE media_files.video_json
                 END",
             params![
                 media.file_path,
@@ -676,7 +694,7 @@ impl Library {
         let conn = self.lock()?;
         let db_dir = conn.path.parent().unwrap_or_else(|| Path::new(".")).to_path_buf();
         let mut stmt = conn.prepare(&format!(
-            "{MEDIA_SELECT} WHERE volume_id = ?1 AND relative_path = ?2 AND file_path NOT LIKE '%::v%' LIMIT 1"
+            "{MEDIA_SELECT} WHERE volume_id = ?1 AND relative_path = ?2 AND file_path NOT GLOB '*::v[0-9]*-[0-9]*-[0-9]*' LIMIT 1"
         ))?;
         Ok(stmt
             .query_row(params![volume_id, relative], |row| map_media_with_dir(row, &db_dir))
@@ -1110,7 +1128,10 @@ impl Library {
                 continue;
             };
             let disk = crate::models::catalog_path(&record.file_path);
-            if self.origin_refcount(disk)? <= 1 {
+            // A virtual copy shares its origin's file; only the origin row may
+            // remove it from disk, and only when no other row references it.
+            let virtual_row = crate::models::is_virtual(&record.file_path);
+            if !virtual_row && self.origin_refcount(disk)? <= 1 {
                 // Guard: only delete when the file on disk is still the one we
                 // indexed. If it was replaced, refuse rather than destroy the
                 // wrong file.
@@ -1318,11 +1339,12 @@ impl Library {
 
     pub fn origin_refcount(&self, disk: &str) -> Result<usize, DbError> {
         let conn = self.lock()?;
-        // Escape LIKE wildcards so a `%` or `_` in a real path can't inflate the count.
-        let like = format!("{}::v%", escape_like(disk));
+        // Only rows whose path ends in the exact generated virtual marker count,
+        // so a real file whose name contains `::v` cannot inflate the count.
+        let glob = format!("{}::v[0-9]*-[0-9]*-[0-9]*", escape_glob(disk));
         let count: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM media_files WHERE file_path = ?1 OR file_path LIKE ?2 ESCAPE '\\'",
-            params![disk, like],
+            "SELECT COUNT(*) FROM media_files WHERE file_path = ?1 OR file_path GLOB ?2",
+            params![disk, glob],
             |row| row.get(0),
         )?;
         Ok(count as usize)
@@ -1420,29 +1442,25 @@ fn map_media(row: &rusqlite::Row<'_>) -> rusqlite::Result<MediaRecord> {
         proxy_path: None,
         play_path: None,
         flag: row.get(12)?,
-        color_label: row.get(13).ok().flatten(),
-        rotation: row.get::<_, Option<i64>>(14).ok().flatten().unwrap_or(0),
-        notes: row.get(15).ok().flatten(),
+        color_label: row.get(13)?,
+        rotation: row.get::<_, Option<i64>>(14)?.unwrap_or(0),
+        notes: row.get(15)?,
         keywords: row
-            .get::<_, Option<String>>(16)
-            .ok()
-            .flatten()
+            .get::<_, Option<String>>(16)?
             .and_then(|raw| serde_json::from_str(&raw).ok())
             .unwrap_or_default(),
-        develop_json: row.get(17).ok().flatten(),
-        volume_id: row.get(18).ok().flatten(),
+        develop_json: row.get(17)?,
+        volume_id: row.get(18)?,
         volume_label: None,
         volume_mount: None,
-        relative_path: row.get(19).ok().flatten(),
+        relative_path: row.get(19)?,
         original_online: true,
         plug_hint: None,
-        cull_hint: row.get(20).ok().flatten(),
-        mark_in_ms: row.get(21).ok().flatten(),
-        mark_out_ms: row.get(22).ok().flatten(),
+        cull_hint: row.get(20)?,
+        mark_in_ms: row.get(21)?,
+        mark_out_ms: row.get(22)?,
         video: row
-            .get::<_, Option<String>>(23)
-            .ok()
-            .flatten()
+            .get::<_, Option<String>>(23)?
             .and_then(|raw| serde_json::from_str::<VideoProbe>(&raw).ok()),
     })
 }
@@ -1704,6 +1722,22 @@ fn escape_like(value: &str) -> String {
         .replace('\\', "\\\\")
         .replace('%', "\\%")
         .replace('_', "\\_")
+}
+
+/// Escape GLOB metacharacters (`*`, `?`, `[`, `]`) so a literal path can be used
+/// as a GLOB prefix.
+fn escape_glob(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '[' => out.push_str("[[]"),
+            ']' => out.push_str("[]]"),
+            '*' => out.push_str("[*]"),
+            '?' => out.push_str("[?]"),
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 fn unix_now() -> i64 {

@@ -61,12 +61,30 @@ export function TopBar({
   const [menuOpen, setMenuOpen] = useState(false);
   const [arrowed, setArrowed] = useState(false);
   const blurTimer = useRef<number | null>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     return () => {
       if (blurTimer.current != null) window.clearTimeout(blurTimer.current);
     };
   }, []);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    function onDown(event: MouseEvent) {
+      if (menuRef.current?.contains(event.target as Node)) return;
+      setMenuOpen(false);
+    }
+    function onKey(event: KeyboardEvent) {
+      if (event.key === "Escape") setMenuOpen(false);
+    }
+    window.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [menuOpen]);
 
   useEffect(() => {
     setHighlight(0);
@@ -172,8 +190,8 @@ export function TopBar({
                     onMouseDown={(event) => event.preventDefault()}
                     onMouseEnter={() => setHighlight(index)}
                     onClick={() => choose(suggestion)}
-                    className={`flex w-full items-baseline justify-between gap-3 px-3 py-2 text-left text-sm ${
-                      index === highlight ? "bg-raised" : ""
+                    className={`flex w-full items-baseline justify-between gap-3 border-l-2 px-3 py-2 text-left text-sm ${
+                      index === highlight ? "border-teal bg-raised text-teal" : "border-transparent"
                     }`}
                   >
                     <span>{suggestion.label}</span>
@@ -190,7 +208,7 @@ export function TopBar({
           <Action label="Add media" onClick={onAdd} locked={addDisabled} />
         </div>
 
-        <div className="relative lg:hidden">
+        <div className="relative lg:hidden" ref={menuRef}>
           <Action label="Menu" pressed={menuOpen} onClick={() => setMenuOpen((current) => !current)} />
           {menuOpen ? (
             <div className="absolute right-0 top-[calc(100%+0.4rem)] z-40 w-52 rounded-2xl border border-line bg-card p-2">
@@ -198,6 +216,7 @@ export function TopBar({
                 <MenuRow
                   key={item.id}
                   label={item.label}
+                  active={preset !== "compare" && viewMode === item.id}
                   onClick={() => {
                     onViewMode(item.id);
                     setMenuOpen(false);
@@ -208,6 +227,7 @@ export function TopBar({
                 <MenuRow
                   key={item.id}
                   label={item.label}
+                  active={preset === item.id}
                   onClick={() => {
                     onPreset(item.id);
                     setMenuOpen(false);
@@ -296,16 +316,29 @@ function ViewSwitch({
   preset: LayoutPreset;
   onViewMode: (mode: ViewMode) => void;
 }) {
+  const activeIndex = VIEWS.findIndex((item) => preset !== "compare" && viewMode === item.id);
+  function onKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>, index: number) {
+    if (!["ArrowRight", "ArrowLeft", "ArrowDown", "ArrowUp"].includes(event.key)) return;
+    event.preventDefault();
+    const delta = event.key === "ArrowRight" || event.key === "ArrowDown" ? 1 : -1;
+    const next = VIEWS[(index + delta + VIEWS.length) % VIEWS.length];
+    onViewMode(next.id);
+    document.getElementById(`view-tab-${next.id}`)?.focus();
+  }
   return (
     <div role="radiogroup" aria-label="View" className="flex rounded-full border border-line p-0.5">
-      {VIEWS.map((item) => {
+      {VIEWS.map((item, index) => {
         const active = preset !== "compare" && viewMode === item.id;
+        const tabbable = activeIndex === -1 ? index === 0 : activeIndex === index;
         return (
           <button
             key={item.id}
+            id={`view-tab-${item.id}`}
             type="button"
             role="radio"
             aria-checked={active}
+            tabIndex={tabbable ? 0 : -1}
+            onKeyDown={(event) => onKeyDown(event, index)}
             onClick={() => onViewMode(item.id)}
             className={`rounded-full px-2.5 py-1 text-xs ${
               active ? "bg-teal text-teal-ink" : "text-mute hover:text-foam"
@@ -326,22 +359,38 @@ function PresetSwitch({
   preset: LayoutPreset;
   onPreset: (preset: LayoutPreset) => void;
 }) {
+  const activeIndex = PRESETS.findIndex((item) => preset === item.id);
+  function onKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>, index: number) {
+    if (!["ArrowRight", "ArrowLeft", "ArrowDown", "ArrowUp"].includes(event.key)) return;
+    event.preventDefault();
+    const delta = event.key === "ArrowRight" || event.key === "ArrowDown" ? 1 : -1;
+    const next = PRESETS[(index + delta + PRESETS.length) % PRESETS.length];
+    onPreset(next.id);
+    document.getElementById(`preset-tab-${next.id}`)?.focus();
+  }
   return (
     <div role="radiogroup" aria-label="Layout preset" className="flex rounded-full border border-line p-0.5">
-      {PRESETS.map((item) => (
-        <button
-          key={item.id}
-          type="button"
-          role="radio"
-          aria-checked={preset === item.id}
-          onClick={() => onPreset(item.id)}
-          className={`rounded-full px-2.5 py-1 text-xs ${
-            preset === item.id ? "bg-teal text-teal-ink" : "text-mute hover:text-foam"
-          }`}
-        >
-          {item.label}
-        </button>
-      ))}
+      {PRESETS.map((item, index) => {
+        const active = preset === item.id;
+        const tabbable = activeIndex === -1 ? index === 0 : activeIndex === index;
+        return (
+          <button
+            key={item.id}
+            id={`preset-tab-${item.id}`}
+            type="button"
+            role="radio"
+            aria-checked={active}
+            tabIndex={tabbable ? 0 : -1}
+            onKeyDown={(event) => onKeyDown(event, index)}
+            onClick={() => onPreset(item.id)}
+            className={`rounded-full px-2.5 py-1 text-xs ${
+              active ? "bg-teal text-teal-ink" : "text-mute hover:text-foam"
+            }`}
+          >
+            {item.label}
+          </button>
+        );
+      })}
     </div>
   );
 }
@@ -349,7 +398,7 @@ function PresetSwitch({
 function Action({
   label,
   onClick,
-  pressed = false,
+  pressed,
   locked = false,
 }: {
   label: string;
@@ -365,7 +414,7 @@ function Action({
       title={locked ? "Trial ended — imports are locked" : undefined}
       onClick={onClick}
       className={`rounded-full border px-3 py-1.5 text-xs ${
-        locked ? "border-line text-mute opacity-50" : pressed ? "border-teal text-teal" : "border-line text-foam hover:border-mute"
+        locked ? "border-line text-mute" : pressed ? "border-teal text-teal" : "border-line text-foam hover:border-mute"
       }`}
     >
       {label}
@@ -377,22 +426,31 @@ function MenuRow({
   label,
   onClick,
   locked = false,
+  active,
 }: {
   label: string;
   onClick: () => void;
   locked?: boolean;
+  active?: boolean;
 }) {
   return (
     <button
       type="button"
       aria-disabled={locked || undefined}
+      aria-checked={active}
+      role={active === undefined ? undefined : "menuitemradio"}
       title={locked ? "Trial ended — imports are locked" : undefined}
       onClick={onClick}
-      className={`block w-full rounded-lg px-2 py-1.5 text-left text-sm hover:bg-raised ${
-        locked ? "text-mute opacity-50" : ""
+      className={`flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-sm hover:bg-raised ${
+        locked ? "text-mute" : ""
       }`}
     >
-      {label}
+      <span>{label}</span>
+      {active ? (
+        <span aria-hidden className="text-teal">
+          ✓
+        </span>
+      ) : null}
     </button>
   );
 }

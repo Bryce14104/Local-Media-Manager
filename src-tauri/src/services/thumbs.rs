@@ -656,13 +656,17 @@ pub fn write_playable(source: &Path, destination: &Path) -> Result<(), ThumbErro
     let bin = ffmpeg_bin().ok_or_else(|| ThumbError::Decode("ffmpeg is not installed".into()))?;
     let unique = PLAY_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     let tmp = destination.with_extension(format!("part{unique}.mp4"));
-    let mut encoders = Vec::new();
-    if cfg!(target_os = "macos") {
-        encoders.push(VideoEncoder::VideoToolbox);
+    // Prefer hardware decode + encode (VideoToolbox on macOS) so 4K HEVC clips
+    // transcode quickly; fall back to software if the GPU path is unavailable.
+    let mut plans: Vec<(VideoEncoder, bool)> = Vec::new();
+    #[cfg(target_os = "macos")]
+    {
+        plans.push((VideoEncoder::VideoToolbox, true));
+        plans.push((VideoEncoder::VideoToolbox, false));
     }
-    encoders.push(VideoEncoder::X264);
-    for encoder in encoders {
-        if transcode(&bin, source, &tmp, encoder) && mp4_file(&tmp) {
+    plans.push((VideoEncoder::X264, false));
+    for (encoder, hardware) in plans {
+        if transcode(&bin, source, &tmp, encoder, hardware) && mp4_file(&tmp) {
             if let Err(err) = super::replace_file(&tmp, destination) {
                 let _ = std::fs::remove_file(&tmp);
                 return Err(ThumbError::Io(err.to_string()));
@@ -680,7 +684,7 @@ enum VideoEncoder {
     X264,
 }
 
-fn transcode(bin: &Path, source: &Path, destination: &Path, encoder: VideoEncoder) -> bool {
+fn transcode(bin: &Path, source: &Path, destination: &Path, encoder: VideoEncoder, hardware: bool) -> bool {
     let threads = ffmpeg_cpu_threads().to_string();
     let mut command = Command::new(bin);
     command.args([
@@ -689,12 +693,15 @@ fn transcode(bin: &Path, source: &Path, destination: &Path, encoder: VideoEncode
         "error",
         "-nostdin",
         "-y",
-        "-hwaccel",
-        "none",
-        "-ignore_editlist",
-        "1",
-        "-i",
     ]);
+    // Hardware decode where available (macOS VideoToolbox) so 4K clips do not
+    // pin the CPU; software decode is the fallback.
+    if hardware {
+        command.args(["-hwaccel", "videotoolbox"]);
+    } else {
+        command.args(["-hwaccel", "none"]);
+    }
+    command.args(["-ignore_editlist", "1", "-i"]);
     command.arg(source).args([
         "-map",
         "0:v:0",

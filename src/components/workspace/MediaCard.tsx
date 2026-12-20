@@ -39,6 +39,7 @@ export function MediaCard({
       <button
         type="button"
         data-open-frame
+        aria-label={item.fileName}
         onMouseDown={(event) => {
           if (event.shiftKey) event.preventDefault();
         }}
@@ -104,12 +105,14 @@ export function MediaCard({
         type="button"
         aria-pressed={selected}
         aria-label={selected ? "Deselect" : "Select"}
+        aria-hidden={!(selected || selectMode) || undefined}
+        tabIndex={selected || selectMode ? 0 : -1}
         onPointerDown={(event) => event.stopPropagation()}
         onClick={(event) => {
           event.stopPropagation();
           onToggle();
         }}
-        className={`js-check absolute right-1.5 top-1.5 z-20 grid h-6 w-6 place-items-center rounded-full border text-[11px] shadow-sm transition ${
+        className={`js-check absolute right-1.5 top-1.5 z-20 grid h-6 w-6 place-items-center rounded-full border text-[11px] shadow-sm transition focus-visible:opacity-100 ${
           selected
             ? "border-teal bg-teal text-teal-ink opacity-100"
             : `border-white/80 bg-black/45 text-white ${selectMode ? "opacity-100" : "opacity-0"}`

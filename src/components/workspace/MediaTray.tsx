@@ -69,7 +69,6 @@ export function MediaTray({ items, primaryId, onSelect }: MediaTrayProps) {
       </div>
       <div
         ref={scroller}
-        role="listbox"
         aria-label="Frames"
         className="min-h-0 flex-1 overflow-y-auto px-3 pb-4"
       >
@@ -85,9 +84,8 @@ export function MediaTray({ items, primaryId, onSelect }: MediaTrayProps) {
                 <button
                   key={item.id}
                   type="button"
-                  role="option"
                   data-tray-id={item.id}
-                  aria-selected={active}
+                  aria-current={active ? "true" : undefined}
                   onClick={() => onSelect(item.id)}
                   className={`flex w-full gap-3 rounded-2xl border bg-[#171b22] p-2 text-left transition-colors ${
                     active ? "border-[#2ee0c5]" : "border-[#2ee0c5]/35 hover:border-[#2ee0c5]/70"

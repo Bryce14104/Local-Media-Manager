@@ -88,8 +88,8 @@ import { SourceList } from "../components/workspace/SourceList";
 import { InsightsView } from "../components/workspace/InsightsView";
 import { MediaStage } from "../components/workspace/MediaStage";
 import { SelectionBar } from "../components/workspace/SelectionBar";
-import { createCatalog, duplicateIds, itemFromRecord, mergeItems, nextFlag, otherCopies, sortItems } from "./catalog";
-import { itemsFromFiles } from "./previews";
+import { createCatalog, duplicateIds, itemFromRecord, mergeItems, otherCopies, sortItems } from "./catalog";
+import { itemsFromFiles, revokeImportedUrls } from "./previews";
 import { clampGridZoom, readGridZoom, writeGridZoom } from "./gridZoom";
 import { applyInsights } from "./insights";
 import { applySelection, type PointerMods } from "./selection";
@@ -117,7 +117,7 @@ import { numericSuffix } from "./insights";
 import { DEFAULT_SETTINGS } from "../lib/settings";
 import { readSlideshowSettings, writeSlideshowSettings, type SlideshowSettings } from "./slideshow";
 import type { MapZoom } from "./mapRegions";
-import { applySearchMode, filterItems, filterLabel, parseQuery, suggestions, upsertFilter } from "./query";
+import { applySearchMode, emptySuggestions, filterItems, filterLabel, parseQuery, suggestions, upsertFilter } from "./query";
 import type {
   ActiveFilter,
   GeoBounds,
@@ -197,8 +197,15 @@ export function Workspace() {
   const lightboxIdRef = useRef<string | null>(null);
   lightboxIdRef.current = lightboxId;
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [confirmDialog, setConfirmDialog] = useState<{
+    title: string;
+    body: string;
+    confirmLabel: string;
+    onConfirm: () => void;
+  } | null>(null);
   const anchorRef = useRef<string | null>(null);
   const jobToken = useRef(0);
+  const searchSeq = useRef(0);
   const [importBusy, setImportBusy] = useState(false);
   const [importMessage, setImportMessage] = useState<string | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
@@ -369,7 +376,13 @@ export function Workspace() {
     () => sortItems(filterItems(items, resolvedFilters), sort),
     [items, resolvedFilters, sort],
   );
-  const palette = useMemo(() => suggestions(query, items, aiSearch), [query, items, aiSearch]);
+  // The command list only changes when the library's shape changes, not on every
+  // thumbnail flush, so rebuild it on a coarse signal instead of each `items` identity.
+  const emptyPalette = useMemo(() => emptySuggestions(items), [items.length]);
+  const palette = useMemo(
+    () => (query.trim() ? suggestions(query, items, aiSearch) : emptyPalette),
+    [query, items, aiSearch, emptyPalette],
+  );
   itemsRef.current = items;
   const primary = items.find((item) => item.id === primaryId) ?? null;
   const primaryCopies = useMemo(() => (primary ? otherCopies(items, primary) : []), [items, primary]);
@@ -804,7 +817,7 @@ export function Workspace() {
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [confirmDelete, developOpen, lightboxId, modal, panelMode, preset, primaryId, selectMode, selectedIds, selectingCache, viewMode, visible]);
+  }, [confirmDelete, developOpen, items, lightboxId, modal, panelMode, preset, primaryId, selectMode, selectedIds, selectingCache, viewMode, visible]);
 
   useEffect(() => {
     if (lightboxId && !items.some((item) => item.id === lightboxId)) setLightboxId(null);
@@ -841,6 +854,8 @@ export function Workspace() {
     if (blockIfLocked()) return;
     setImportError(null);
     setImportMessage(null);
+    setImportPreview(null);
+    setPendingImportRoots(null);
     setModal("add");
   }
 
@@ -975,15 +990,15 @@ export function Workspace() {
   function applySuggestion(suggestion: Suggestion) {
     if (suggestion.type === "action") {
       applyAction(suggestion.action);
-    } else {
-      setFilters((current) => suggestion.filters.reduce(upsertFilter, current));
-      if (viewMode === "insights") chooseView("compact");
-      void logSearch(
-        aiSearch,
-        suggestion.label,
-        suggestion.filters.map((filter) => filterLabel({ ...filter, id: "logged" })).join(", "),
-      );
+      return;
     }
+    setFilters((current) => suggestion.filters.reduce(upsertFilter, current));
+    if (viewMode === "insights") chooseView("compact");
+    void logSearch(
+      aiSearch,
+      suggestion.label,
+      suggestion.filters.map((filter) => filterLabel({ ...filter, id: "logged" })).join(", "),
+    );
     setQuery("");
   }
 
@@ -994,6 +1009,9 @@ export function Workspace() {
     }
     const parsed = parseQuery(query, items, aiSearch);
     if (parsed.length === 0) {
+      const trimmed = query.trim();
+      setQuery("");
+      if (trimmed) setToast(`No filter matched “${trimmed}”`);
       void logSearch(aiSearch, query, "no filter");
       return;
     }
@@ -1010,6 +1028,7 @@ export function Workspace() {
   async function runEmbeddingSearch(text: string) {
     const trimmed = text.trim();
     if (!trimmed) return;
+    const token = (searchSeq.current += 1);
     setQuery("");
     if (!desktopBridgeAvailable()) {
       setToast("Smart Search runs locally in the desktop app.");
@@ -1026,6 +1045,7 @@ export function Workspace() {
     );
     try {
       const hits = await searchEmbeddings(trimmed);
+      if (searchSeq.current !== token) return;
       const reasons = new Map<string, string>(
         hits.map((hit) => [`library-${hit.mediaId}`, `CLIP ${hit.score.toFixed(2)}`]),
       );
@@ -1034,7 +1054,7 @@ export function Workspace() {
           ...item,
           matchReasons: reasons.has(item.id)
             ? [reasons.get(item.id) ?? "", ...item.subjects.slice(0, 2).map((tag) => tag.label)]
-            : item.matchReasons,
+            : undefined,
         })),
       );
       const ids = hits.map((hit) => `library-${hit.mediaId}`);
@@ -1062,8 +1082,9 @@ export function Workspace() {
       if (hits.length === 0) setToast(`No Smart Search match for “${trimmed}”`);
       void logSearch(true, trimmed, hits.length === 0 ? "no embedding match" : `${hits.length} embedding matches`);
       const snapshot = await fetchInsights().catch(() => null);
-      if (snapshot) setItems((current) => applyInsights(current, snapshot));
+      if (snapshot && searchSeq.current === token) setItems((current) => applyInsights(current, snapshot));
     } catch (error) {
+      if (searchSeq.current !== token) return;
       setToast(errorMessage(error));
       setTelemetry((current) => ({
         ...current,
@@ -1089,7 +1110,6 @@ export function Workspace() {
     }
     const words = filters.flatMap((filter) => {
       if (filter.kind === "subject" || filter.kind === "text") return [filter.value];
-      if (filter.kind === "visual") return [filter.label];
       return [];
     });
     const text = [query, ...words].map((word) => word.trim()).filter(Boolean).join(" ");
@@ -1155,12 +1175,6 @@ export function Workspace() {
     }
   }
 
-  function flag(id: string) {
-    const current = itemsRef.current.find((item) => item.id === id);
-    if (!current) return;
-    void applyFlag(id, nextFlag(current.flag));
-  }
-
   function applyFlag(id: string, next: FlagStatus) {
     setItems((current) => current.map((item) => (item.id === id ? { ...item, flag: next } : item)));
     setPrimaryId(id);
@@ -1190,7 +1204,9 @@ export function Workspace() {
 
   function movePrimary(delta: number) {
     if (visible.length === 0) return;
-    const index = Math.max(0, visible.findIndex((item) => item.id === primaryId));
+    const found = visible.findIndex((item) => item.id === primaryId);
+    // No selection yet: pressing forward should land on the first frame.
+    const index = found < 0 ? (delta > 0 ? -1 : 0) : found;
     const next = visible[(index + delta + visible.length) % visible.length];
     if (!next) return;
     setPrimaryId(next.id);
@@ -1324,7 +1340,7 @@ export function Workspace() {
       listWatches().catch(() => []),
       listAlbums().catch(() => []),
     ]);
-    setVolumes(nextVolumes);
+    setVolumes((current) => (sameVolumes(current, nextVolumes) ? current : nextVolumes));
     setWatches(nextWatches);
     setAlbums(nextAlbums);
     const health = await libraryHealth().catch(() => null);
@@ -1380,12 +1396,16 @@ export function Workspace() {
           : [];
     const chosen = items.filter((item) => wanted.includes(item.id) && item.sourcePath && item.originalOnline);
     const paths = chosen.map((item) => item.sourcePath as string);
-    if (!desktopBridgeAvailable() || paths.length === 0) {
+    if (!desktopBridgeAvailable()) {
+      setToast("Desktop library required");
+      return;
+    }
+    if (paths.length === 0) {
       setToast(
-      chosen.length === 0
-        ? "Plug in the disk that holds this original, then tap the cloud again."
-        : "Desktop library required",
-    );
+        chosen.length === 0
+          ? "Plug in the disk that holds this original, then tap the cloud again."
+          : "Those originals are not available to download.",
+      );
       return;
     }
     try {
@@ -1463,6 +1483,7 @@ export function Workspace() {
       }
     }
     setItems((current) => current.filter((item) => !drop.has(item.id)));
+    revokeImportedUrls([...drop]);
     setSelectedIds([]);
     setPrimaryId((current) => (current && drop.has(current) ? null : current));
     void refreshSources();
@@ -1485,6 +1506,7 @@ export function Workspace() {
       }
       const removed = new Set(chosen.map((item) => item.id));
       setItems((current) => current.filter((item) => !removed.has(item.id)));
+      revokeImportedUrls([...removed]);
       setSelectedIds([]);
       setPrimaryId((current) => (current && removed.has(current) ? null : current));
       void refreshSources();
@@ -1499,7 +1521,7 @@ export function Workspace() {
       setImportMessage(null);
       return;
     }
-    const known = new Set(items.map((item) => item.id));
+    const known = new Set(itemsRef.current.map((item) => item.id));
     const added = imported.filter((item) => !known.has(item.id));
     setItems((current) => mergeItems(imported, current));
     if (added.length > 0) {
@@ -1694,9 +1716,17 @@ export function Workspace() {
     }
   }
 
-  async function handleDeleteAlbum(album: AlbumRecord) {
+  function handleDeleteAlbum(album: AlbumRecord) {
     if (!desktopBridgeAvailable()) return;
-    if (!window.confirm(`Delete the album “${album.name}”? The photos stay in your library.`)) return;
+    setConfirmDialog({
+      title: "Delete album",
+      body: `Delete the album “${album.name}”? The photos stay in your library.`,
+      confirmLabel: "Delete album",
+      onConfirm: () => void performDeleteAlbum(album),
+    });
+  }
+
+  async function performDeleteAlbum(album: AlbumRecord) {
     try {
       await deleteAlbum(album.id);
       setAlbums((current) => current.filter((entry) => entry.id !== album.id));
@@ -1706,6 +1736,37 @@ export function Workspace() {
       setToast(`Deleted album “${album.name}”`);
     } catch (error) {
       reportError(error);
+    }
+  }
+
+  function removeVolumeWithConfirm(volumeId: number) {
+    if (!desktopBridgeAvailable()) return;
+    const volume = volumes.find((item) => item.id === volumeId);
+    const label = volume?.label ?? "disk";
+    setConfirmDialog({
+      title: "Remove drive",
+      body: `Remove “${label}” from the library? Shelf drops its catalog rows and watched folders. Files stay on disk.`,
+      confirmLabel: "Remove drive",
+      onConfirm: () => void performRemoveVolume(volumeId, label),
+    });
+  }
+
+  async function performRemoveVolume(volumeId: number, label: string) {
+    try {
+      const removed = await removeVolume(volumeId);
+      const { media } = await fetchLibrary();
+      await paintLibrary(media);
+      await refreshSources();
+      setFilters((current) =>
+        current.filter((filter) => !(filter.kind === "volume" && filter.volumeId === volumeId)),
+      );
+      setToast(
+        removed > 0
+          ? `Removed ${label} · ${removed} catalog ${removed === 1 ? "row" : "rows"}`
+          : `Removed ${label}`,
+      );
+    } catch (error) {
+      setToast(errorMessage(error));
     }
   }
 
@@ -1908,7 +1969,9 @@ export function Workspace() {
       setItems((current) =>
         current.map((row) => {
           const hit = hitMap.get(row.id);
-          return hit ? { ...row, matchReasons: [`similar ${hit.score.toFixed(2)}`] } : row;
+          return hit
+            ? { ...row, matchReasons: [`similar ${hit.score.toFixed(2)}`] }
+            : { ...row, matchReasons: undefined };
         }),
       );
       chooseView("compact");
@@ -2123,35 +2186,7 @@ export function Workspace() {
               if (!desktopBridgeAvailable()) return;
               void revealPath(path).catch((error) => setToast(errorMessage(error)));
             }}
-            onRemoveVolume={(volumeId) => {
-              if (!desktopBridgeAvailable()) return;
-              const volume = volumes.find((item) => item.id === volumeId);
-              const label = volume?.label ?? "disk";
-              if (
-                !window.confirm(
-                  `Remove “${label}” from the library? Shelf drops its catalog rows and watched folders. Files stay on disk.`,
-                )
-              ) {
-                return;
-              }
-              void removeVolume(volumeId)
-                .then(async (removed) => {
-                  const { media } = await fetchLibrary();
-                  await paintLibrary(media);
-                  await refreshSources();
-                  setFilters((current) =>
-                    current.filter((filter) => !(filter.kind === "volume" && filter.volumeId === volumeId)),
-                  );
-                  setToast(
-                    removed > 0
-                      ? `Removed ${label} · ${removed} catalog ${removed === 1 ? "row" : "rows"}`
-                      : `Removed ${label}`,
-                  );
-                })
-                .catch((error) => {
-                  setToast(errorMessage(error));
-                });
-            }}
+            onRemoveVolume={(volumeId) => removeVolumeWithConfirm(volumeId)}
             onOpenAlbum={(album) => void openAlbum(album)}
             onCreateAlbum={desktop ? (name) => void handleCreateAlbum(name) : undefined}
             onRenameAlbum={desktop ? (album, name) => void handleRenameAlbum(album, name) : undefined}
@@ -2185,8 +2220,7 @@ export function Workspace() {
             onSelect={selectItem}
             onSelectVisible={selectVisible}
             onToggle={toggleItem}
-            onRate={rate}
-            onFlag={flag}
+            onAdd={openAdd}
             onClearFilters={() => {
               setFilters([]);
               setNeedsLook(false);
@@ -2423,16 +2457,45 @@ export function Workspace() {
             <button
               type="button"
               onClick={() => void deleteSelected()}
-              className="rounded-full bg-danger px-3 py-2 text-sm text-white"
+              className="rounded-full bg-danger px-3 py-2 text-sm text-studio"
             >
               Delete files
             </button>
           </div>
         </Modal>
       ) : null}
+      {confirmDialog ? (
+        <Modal title={confirmDialog.title} onClose={() => setConfirmDialog(null)}>
+          <p className="text-sm text-mute">{confirmDialog.body}</p>
+          <div className="mt-4 flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setConfirmDialog(null)}
+              className="rounded-full px-3 py-2 text-sm text-mute"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const action = confirmDialog.onConfirm;
+                setConfirmDialog(null);
+                action();
+              }}
+              className="rounded-full bg-teal px-3 py-2 text-sm font-medium text-teal-ink"
+            >
+              {confirmDialog.confirmLabel}
+            </button>
+          </div>
+        </Modal>
+      ) : null}
       {plugHint ? <PlugDriveModal hint={plugHint} onClose={() => setPlugHint(null)} /> : null}
       {toast ? (
-        <div className="pointer-events-none absolute bottom-20 left-1/2 z-40 -translate-x-1/2 rounded-full border border-line bg-card px-4 py-2 text-xs text-foam">
+        <div
+          role="status"
+          aria-live="polite"
+          className="pointer-events-none absolute bottom-20 left-1/2 z-[80] -translate-x-1/2 rounded-full border border-line bg-card px-4 py-2 text-xs text-foam"
+        >
           {toast}
         </div>
       ) : null}
