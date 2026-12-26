@@ -2,8 +2,10 @@ name: Release aarch64 (manual)
 
 # Manual re-build of just the Apple Silicon macOS assets, for when the
 # macos-latest arm64 runner in the main Release workflow won't schedule.
-# Pinned to a concrete arm64 image (macos-14) and uploads into the existing
-# release for the given tag, so it can backfill a partially-published release.
+# GitHub's arm64 macOS runners are capacity-starved (and macos-14-arm64 is not
+# offered to this account), so instead of an arm64 runner we cross-compile the
+# aarch64 target on the Intel macOS runner, which schedules reliably. The built
+# dmg is signed and notarized the same way, just assembled on x86_64.
 on:
   workflow_dispatch:
     inputs:
@@ -15,7 +17,7 @@ jobs:
   publish-tauri-aarch64:
     permissions:
       contents: write
-    runs-on: macos-14
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
         with:
