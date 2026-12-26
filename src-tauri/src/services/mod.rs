@@ -519,37 +519,45 @@ pub fn hydrate_origins(library: &Library, records: &mut [MediaRecord]) {
     hydrate_origins_with_volumes(library, &by_id, records);
 }
 
-/// A volume is "online" only when the drive currently mounted at its path is
-/// the same physical volume (matching fingerprint). Checking that the path is a
-/// directory is not enough: two drives with the same name share the mount path,
-/// so the absent one would otherwise look connected.
-fn volume_is_online(volume: &VolumeRecord) -> bool {
-    let mount = Path::new(&volume.last_mount);
-    mount.is_dir() && volumes::detect(mount).fingerprint == volume.fingerprint
-}
-
-/// Volumes with `online` resolved against the currently mounted fingerprints.
-pub fn list_volumes_online(library: &Library) -> Vec<VolumeRecord> {
-    library
-        .list_volumes()
-        .unwrap_or_default()
+/// Point each stored volume at the live mount that currently carries its
+/// fingerprint, and set `online` accordingly.
+///
+/// A drive is online only when its own fingerprint is mounted — not merely when
+/// a directory sits at its last path. Two cards that share a name mount as
+/// `/Volumes/SD_Card` and `/Volumes/SD_Card 1`, so the stored path can go stale
+/// while a *different* card occupies it. Matching by fingerprint (and adopting
+/// the live path and label) keeps both cards findable at once.
+fn resolve_online(volumes: Vec<VolumeRecord>, live: &[volumes::DetectedVolume]) -> Vec<VolumeRecord> {
+    volumes
         .into_iter()
         .map(|mut volume| {
-            volume.online = volume_is_online(&volume);
+            match live
+                .iter()
+                .find(|mount| mount.fingerprint == volume.fingerprint)
+            {
+                Some(found) => {
+                    volume.online = true;
+                    volume.label = found.label.clone();
+                    volume.last_mount = found.mount.clone();
+                }
+                None => volume.online = false,
+            }
             volume
         })
         .collect()
 }
 
+/// Volumes with `online` resolved against the currently mounted fingerprints.
+pub fn list_volumes_online(library: &Library) -> Vec<VolumeRecord> {
+    let live = volumes::live_mounts();
+    resolve_online(library.list_volumes().unwrap_or_default(), &live)
+}
+
 fn live_volume_map(library: &Library) -> HashMap<i64, VolumeRecord> {
-    library
-        .list_volumes()
-        .unwrap_or_default()
+    let live = volumes::live_mounts();
+    resolve_online(library.list_volumes().unwrap_or_default(), &live)
         .into_iter()
-        .map(|mut volume| {
-            volume.online = volume_is_online(&volume);
-            (volume.id, volume)
-        })
+        .map(|volume| (volume.id, volume))
         .collect()
 }
 
@@ -646,13 +654,23 @@ pub fn sync_volumes(library: &Library) {
     };
     let live = volumes::live_mounts();
     for volume in known {
-        if Path::new(&volume.last_mount).is_dir() {
+        // Look the drive up by fingerprint first, so it is found even when it
+        // came back under a different mount point (a second card that shares the
+        // name mounts as "/Volumes/SD_Card 1").
+        if let Some(found) = live.iter().find(|item| item.fingerprint == volume.fingerprint) {
+            // Track the current path, but keep the stored label so backup
+            // folders stay stable when the mount name changes.
+            let _ = library.upsert_volume(&found.fingerprint, &volume.label, &found.mount);
+            continue;
+        }
+        // Not mounted under its fingerprint. Upgrade a legacy path-only
+        // fingerprint to the real volume UUID when the drive is still where we
+        // last saw it.
+        if volume.fingerprint.starts_with("mnt:") && Path::new(&volume.last_mount).is_dir() {
             let detected = volumes::detect(Path::new(&volume.last_mount));
-            if detected.fingerprint == volume.fingerprint {
-                let _ = library.upsert_volume(&detected.fingerprint, &detected.label, &detected.mount);
-            } else if volume.fingerprint.starts_with("mnt:") {
-                // Upgrade a legacy path-only fingerprint to the real volume UUID
-                // in place, keeping this volume's id and catalog rows.
+            if !detected.fingerprint.starts_with("mnt:")
+                && !live.iter().any(|item| item.fingerprint == detected.fingerprint)
+            {
                 let _ = library.relabel_volume(
                     volume.id,
                     &detected.fingerprint,
@@ -660,12 +678,6 @@ pub fn sync_volumes(library: &Library) {
                     &detected.mount,
                 );
             }
-            // Otherwise a *different* drive is mounted at this path — leave this
-            // volume untouched so its rows are not hijacked.
-            continue;
-        }
-        if let Some(found) = live.iter().find(|item| item.fingerprint == volume.fingerprint) {
-            let _ = library.upsert_volume(&found.fingerprint, &found.label, &found.mount);
         }
     }
 }
@@ -730,11 +742,11 @@ where
         errors: Vec::new(),
         duration_ms: 0,
     };
-    let roots: Vec<PathBuf> = watches
+    let live = volumes::live_mounts();
+    let online: Vec<PathBuf> = watches
         .iter()
-        .map(|watch| resolve_watch(watch, &volumes))
+        .filter_map(|watch| resolve_watch(watch, &volumes, &live))
         .collect();
-    let online: Vec<PathBuf> = roots.into_iter().filter(|root| root.is_dir()).collect();
     if online.is_empty() {
         combined.errors.push("Remembered folders are offline. Plug the drive back in.".into());
         return Ok(combined);
@@ -749,21 +761,27 @@ where
     Ok(report)
 }
 
-fn resolve_watch(watch: &crate::models::WatchedRoot, volumes: &[VolumeRecord]) -> PathBuf {
+fn resolve_watch(
+    watch: &crate::models::WatchedRoot,
+    volumes: &[VolumeRecord],
+    live: &[volumes::DetectedVolume],
+) -> Option<PathBuf> {
     let current = PathBuf::from(&watch.path);
-    if current.is_dir() {
-        return current;
-    }
     let Some(volume_id) = watch.volume_id else {
-        return current;
+        return current.is_dir().then_some(current);
     };
     let Some(volume) = volumes.iter().find(|item| item.id == volume_id) else {
-        return current;
+        return current.is_dir().then_some(current);
     };
     let Some(relative) = watch.relative_path.as_deref() else {
-        return current;
+        return current.is_dir().then_some(current);
     };
-    volumes::join_mount(&volume.last_mount, relative)
+    // Follow the folder onto the drive we can positively identify. Never fall
+    // back to the remembered path here: a same-named card mounted there would
+    // otherwise be scanned (and its files re-homed) in this drive's place.
+    let mount = live.iter().find(|item| item.fingerprint == volume.fingerprint)?;
+    let resolved = volumes::join_mount(&mount.mount, relative);
+    resolved.is_dir().then_some(resolved)
 }
 
 pub fn export_media(library: &Library, paths: &[String], destination: &str) -> Result<ExportReport, DbError> {
@@ -996,9 +1014,11 @@ mod tests {
         hydrate_origins(&library, &mut media);
         assert!(media[0].original_online);
         let id = media[0].id;
-        let fingerprint = library.list_volumes().unwrap()[0].fingerprint.clone();
+        let volume_id = media[0].volume_id.expect("indexed file belongs to a volume");
+        // Simulate an unplugged drive: its fingerprint is no longer mounted
+        // anywhere, and its remembered path is gone.
         library
-            .upsert_volume(&fingerprint, "Drive E", "/Volumes/missing-disk")
+            .relabel_volume(volume_id, "uuid:unplugged-drive", "Drive E", "/Volumes/missing-disk")
             .unwrap();
 
         let mut media = library.list_media().unwrap();
@@ -1011,6 +1031,86 @@ mod tests {
                 .as_ref()
                 .is_some_and(|hint| hint.contains("Drive E"))
         );
+    }
+
+    fn volume(id: i64, fingerprint: &str, label: &str, mount: &str, online: bool) -> VolumeRecord {
+        VolumeRecord {
+            id,
+            fingerprint: fingerprint.into(),
+            label: label.into(),
+            last_mount: mount.into(),
+            last_seen_at: 1,
+            online,
+            media_count: 0,
+            media_bytes: 0,
+        }
+    }
+
+    #[test]
+    fn two_same_named_cards_resolve_online_at_their_own_mounts() {
+        // Card B was last seen at "/Volumes/SD_Card", but card A owns that path
+        // now and card B came back as "/Volumes/SD_Card 1".
+        let card_b = volume(1, "uuid:card-b", "SD_Card", "/Volumes/SD_Card", false);
+        let live = [
+            volumes::DetectedVolume {
+                fingerprint: "uuid:card-a".into(),
+                label: "SD_Card".into(),
+                mount: "/Volumes/SD_Card".into(),
+            },
+            volumes::DetectedVolume {
+                fingerprint: "uuid:card-b".into(),
+                label: "SD_Card 1".into(),
+                mount: "/Volumes/SD_Card 1".into(),
+            },
+        ];
+        let resolved = resolve_online(vec![card_b], &live);
+        assert!(resolved[0].online);
+        assert_eq!(resolved[0].last_mount, "/Volumes/SD_Card 1");
+        assert_eq!(resolved[0].label, "SD_Card 1");
+    }
+
+    #[test]
+    fn a_drive_stays_offline_when_another_drive_sits_at_its_old_path() {
+        let card_b = volume(1, "uuid:card-b", "SD_Card", "/Volumes/SD_Card", true);
+        let live = [volumes::DetectedVolume {
+            fingerprint: "uuid:card-a".into(),
+            label: "SD_Card".into(),
+            mount: "/Volumes/SD_Card".into(),
+        }];
+        let resolved = resolve_online(vec![card_b], &live);
+        assert!(!resolved[0].online);
+    }
+
+    #[test]
+    fn a_watch_follows_only_its_own_drive() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("DCIM/DJI_001");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("a.jpg"), b"jpeg-bytes").unwrap();
+        let mount = root.path().to_string_lossy().into_owned();
+        let watch = crate::models::WatchedRoot {
+            id: 1,
+            path: format!("{mount}/DCIM/DJI_001"),
+            volume_id: Some(1),
+            relative_path: Some("DCIM/DJI_001".into()),
+        };
+        let card = volume(1, "uuid:card-b", "SD_Card", "/Volumes/stale-not-this-drive", false);
+        let card = &[card];
+
+        let own = [volumes::DetectedVolume {
+            fingerprint: "uuid:card-b".into(),
+            label: "SD_Card 1".into(),
+            mount: mount.clone(),
+        }];
+        assert_eq!(resolve_watch(&watch, card, &own), Some(folder));
+
+        // A different card mounted at the same path must not satisfy this watch.
+        let other = [volumes::DetectedVolume {
+            fingerprint: "uuid:card-a".into(),
+            label: "SD_Card".into(),
+            mount,
+        }];
+        assert_eq!(resolve_watch(&watch, card, &other), None);
     }
 
     #[test]
