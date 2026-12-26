@@ -1,0 +1,98 @@
+name: Release aarch64 (manual)
+
+# Manual re-build of just the Apple Silicon macOS assets, for when the
+# macos-latest arm64 runner in the main Release workflow won't schedule.
+# Pinned to a concrete arm64 image (macos-14) and uploads into the existing
+# release for the given tag, so it can backfill a partially-published release.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to attach the aarch64 macOS assets to"
+        required: true
+
+jobs:
+  publish-tauri-aarch64:
+    permissions:
+      contents: write
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      # Match ort's macOS floor (13.4+) for CoreML / compiler-rt linkage.
+      - name: Set macOS deployment target
+        run: echo "MACOSX_DEPLOYMENT_TARGET=13.4" >> "$GITHUB_ENV"
+
+      - name: Write App Store Connect API key
+        env:
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: |
+          umask 077
+          printf '%s\n' "$APPLE_API_KEY_P8" > "$RUNNER_TEMP/AuthKey_${{ secrets.APPLE_API_KEY }}.p8"
+          echo "APPLE_API_KEY_PATH=$RUNNER_TEMP/AuthKey_${{ secrets.APPLE_API_KEY }}.p8" >> "$GITHUB_ENV"
+
+      - name: Build and upload release assets
+        uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY_PATH: ${{ env.APPLE_API_KEY_PATH }}
+        with:
+          tagName: ${{ inputs.tag }}
+          releaseName: Shelf ${{ inputs.tag }}
+          releaseBody: |
+            Shelf is a **local-first** media library — your photos and videos stay on your machine.
+
+            ### Get started
+            1. Download the build for your computer below.
+            2. It runs fully featured free for **14 days** — no account needed.
+            3. After that, add a licence key from https://shelf-media.netlify.app/#pricing to keep importing.
+
+            ### macOS downloads
+            - **Apple Silicon (M1 / M2 / M3 / M4):** use the `aarch64` / `apple-silicon` asset.
+            - **Intel Mac:** use the `x64` / `x86_64` asset.
+
+            macOS builds are signed with a Developer ID and notarized by Apple, so Shelf opens with no security warning.
+
+            ### Windows — SmartScreen / “Windows protected your PC”
+            1. Run the installer (or `Shelf.exe`).
+            2. Click **More info**.
+            3. Click **Run anyway**.
+
+            ### Linux — AppImage
+            ```
+            chmod +x Shelf*.AppImage
+            ./Shelf*.AppImage
+            ```
+
+            ### Links
+            - Site &amp; pricing: https://shelf-media.netlify.app
+            - Support: shelf.brycehill@hotmail.com
+          releaseDraft: false
+          prerelease: false
+          args: --target aarch64-apple-darwin
+
+      - name: Remove App Store Connect API key
+        if: always()
+        run: rm -f "$RUNNER_TEMP"/AuthKey_*.p8
